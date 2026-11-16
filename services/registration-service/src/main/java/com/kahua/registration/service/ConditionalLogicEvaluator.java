@@ -380,8 +380,8 @@ public class ConditionalLogicEvaluator {
     private boolean isComplianceField(JsonNode field, Set<String> ageRuleFields) {
         String id = field.path("id").asText("").trim().toLowerCase(Locale.ROOT);
         String type = field.path("type").asText("").trim().toLowerCase(Locale.ROOT);
-        String category = field.path("category").asText("").trim().toUpperCase(Locale.ROOT);
-        if ("DATE_OF_BIRTH".equals(category) || containsDobToken(id) || containsDobToken(type)) {
+        String category = field.path("category").asText("").trim().toLowerCase(Locale.ROOT);
+        if (containsDobToken(category) || containsDobToken(id) || containsDobToken(type)) {
             return true;
         }
         return !id.isEmpty() && ageRuleFields.contains(id);

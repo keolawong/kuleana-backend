@@ -563,8 +563,8 @@ public class RegistrationFormService {
         if (!"date".equals(type)) {
             return false;
         }
-        String category = field.path("category").asText("").trim().toUpperCase(Locale.ROOT);
-        if ("DOB".equals(category) || "DATE_OF_BIRTH".equals(category)) {
+        String category = field.path("category").asText("").trim().toLowerCase(Locale.ROOT);
+        if (containsDobToken(category)) {
             return true;
         }
         String id = field.path("id").asText("").trim().toLowerCase(Locale.ROOT);
