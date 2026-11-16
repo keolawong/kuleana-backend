@@ -300,8 +300,7 @@ public class ConditionalLogicEvaluator {
         } catch (Exception e) {
             return false;
         }
-        LocalDate cutoffDate = resolveCutoffDate(configJson, eventTimezone);
-        int age = (int) ChronoUnit.YEARS.between(dob, cutoffDate);
+        int age = calculateAgeAtEventDate(dob, configJson, eventTimezone);
 
         String comparator = cond.path("comparator").asText("gte").toLowerCase();
         int threshold = expected != null && !expected.isNull() ? expected.asInt() : 18;
@@ -312,6 +311,14 @@ public class ConditionalLogicEvaluator {
             case "eq", "equals" -> age == threshold;
             default -> age >= threshold;
         };
+    }
+
+    public Integer calculateAgeAtEventDate(LocalDate dob, JsonNode configJson, String eventTimezone) {
+        if (dob == null) {
+            return null;
+        }
+        LocalDate cutoffDate = resolveCutoffDate(configJson, eventTimezone);
+        return (int) ChronoUnit.YEARS.between(dob, cutoffDate);
     }
 
     public LocalDate resolveCutoffDate(JsonNode configJson, String eventTimezone) {

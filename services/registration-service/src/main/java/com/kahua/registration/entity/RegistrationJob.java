@@ -40,6 +40,12 @@ public class RegistrationJob {
     @Column(name = "external_job_ref", length = 255)
     private String externalJobRef;
 
+    @Column(name = "min_age")
+    private Integer minAge;
+
+    @Column(name = "max_age")
+    private Integer maxAge;
+
     @PrePersist
     protected void onCreate() {
         if (sortOrder == null) sortOrder = 0;

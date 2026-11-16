@@ -19,6 +19,8 @@ public class PublicJobDto {
     private String location;
     private String requirements;
     private Integer sortOrder;
+    private Integer minAge;
+    private Integer maxAge;
     private List<PublicOptionDto> shifts;
 
     public String getJobTitle() {

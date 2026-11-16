@@ -78,6 +78,63 @@ public class RegistrationRoleService {
         return new ResolvedRolesResult(List.copyOf(resolvedCodes), appliedLinkCode);
     }
 
+    @Transactional
+    public List<String> grantQuestionAssignedRoles(
+            RegistrationForm form,
+            String accountUserId,
+            Collection<String> candidateRoleCodes) {
+        if (candidateRoleCodes == null || candidateRoleCodes.isEmpty()) {
+            return List.of();
+        }
+        Set<String> normalizedCandidates = candidateRoleCodes.stream()
+                .filter(Objects::nonNull)
+                .map(s -> s.trim().toUpperCase(Locale.ROOT))
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.toSet());
+        if (normalizedCandidates.isEmpty()) {
+            return List.of();
+        }
+
+        UUID orgId = form.getOrgId();
+        String eventKey = resolveEffectiveEventKey(form);
+
+        List<RegistrationRole> matchedRoles = roleRepository
+                .findByOrgIdAndExternalEventIdOrderByCodeAsc(orgId, eventKey)
+                .stream()
+                .filter(r -> normalizedCandidates.contains(r.getCode().trim().toUpperCase(Locale.ROOT)))
+                .toList();
+
+        if (matchedRoles.isEmpty()) {
+            return List.of();
+        }
+
+        if (accountUserId != null && !accountUserId.isBlank()) {
+            Set<UUID> existingRoleIds = userRoleRepository
+                    .findWithRoleByOrgAndEventAndUser(orgId, eventKey, accountUserId)
+                    .stream()
+                    .map(ur -> ur.getRole().getId())
+                    .collect(Collectors.toSet());
+
+            List<RegistrationUserRole> toSave = new ArrayList<>();
+            for (RegistrationRole role : matchedRoles) {
+                if (!existingRoleIds.contains(role.getId())) {
+                    toSave.add(RegistrationUserRole.builder()
+                            .orgId(orgId)
+                            .externalEventId(eventKey)
+                            .accountUserId(accountUserId)
+                            .role(role)
+                            .assignedByUserId("SYSTEM_QUESTION_RULE")
+                            .build());
+                }
+            }
+            if (!toSave.isEmpty()) {
+                userRoleRepository.saveAll(toSave);
+            }
+        }
+
+        return matchedRoles.stream().map(RegistrationRole::getCode).toList();
+    }
+
     public boolean isOptionVisibleToRoles(RegistrationOption option, Collection<String> activeRoles) {
         JsonNode visibleNode = option.getVisibleToRolesJson();
         if (visibleNode == null || !visibleNode.isArray() || visibleNode.isEmpty()) {

@@ -2,6 +2,7 @@ package com.kahua.registration.service;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import com.kahua.registration.dto.*;
 import com.kahua.registration.entity.*;
 import com.kahua.registration.repository.*;
@@ -16,6 +17,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -23,6 +25,8 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class RegistrationFormService {
+
+    private static final Set<String> CHOICE_FIELD_TYPES = Set.of("select", "multi-select", "radio", "checkbox");
 
     private final RegistrationFormRepository formRepository;
     private final RegistrationFormVersionRepository versionRepository;
@@ -296,6 +300,7 @@ public class RegistrationFormService {
                 .orElse(1);
 
         conditionalLogicEvaluator.validateRoleVisibilityGuardrails(req.getSchemaJson(), req.getLogicRulesJson());
+        validateRoleAssignments(req.getSchemaJson());
 
         RegistrationFormVersion version = RegistrationFormVersion.builder()
                 .form(form)
@@ -366,6 +371,7 @@ public class RegistrationFormService {
 
         if (hasContent) {
             conditionalLogicEvaluator.validateRoleVisibilityGuardrails(req.getSchemaJson(), req.getLogicRulesJson());
+        validateRoleAssignments(req.getSchemaJson());
             if (Boolean.TRUE.equals(req.getPublish())) {
                 // Publish new official version
                 int nextVersion = versionRepository.findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(formId, 0)
@@ -437,6 +443,10 @@ public class RegistrationFormService {
         if (jobDtos != null && !jobDtos.isEmpty()) {
             for (int i = 0; i < jobDtos.size(); i++) {
                 AdminJobCreateRequestDto jobDto = jobDtos.get(i);
+                if (jobDto.getMinAge() != null && jobDto.getMaxAge() != null && jobDto.getMinAge() > jobDto.getMaxAge()) {
+                    throw new IllegalArgumentException(
+                            "Job '" + jobDto.getTitle() + "' minAge cannot be greater than maxAge");
+                }
                 RegistrationJob savedJob = jobRepository.save(RegistrationJob.builder()
                         .formVersion(version)
                         .title(jobDto.getTitle().trim())
@@ -445,6 +455,8 @@ public class RegistrationFormService {
                         .requirements(jobDto.getRequirements())
                         .sortOrder(jobDto.getSortOrder() != null ? jobDto.getSortOrder() : i)
                         .externalJobRef(jobDto.getExternalJobRef())
+                        .minAge(jobDto.getMinAge())
+                        .maxAge(jobDto.getMaxAge())
                         .build());
                 if (jobDto.getId() != null) {
                     jobByInputId.put(jobDto.getId(), savedJob);
@@ -475,13 +487,35 @@ public class RegistrationFormService {
             RegistrationJob job,
             AdminOptionCreateRequestDto optDto,
             int defaultSortOrder) {
+        ObjectNode meta = (optDto.getMetadataJson() != null && optDto.getMetadataJson().isObject())
+                ? (ObjectNode) optDto.getMetadataJson().deepCopy()
+                : objectMapper.createObjectNode();
+        if (optDto.getStartTime() != null && !optDto.getStartTime().isBlank()) {
+            meta.put("startTime", optDto.getStartTime().trim());
+        }
+        if (optDto.getEndTime() != null && !optDto.getEndTime().isBlank()) {
+            meta.put("endTime", optDto.getEndTime().trim());
+        }
+        if (optDto.getShiftName() != null && !optDto.getShiftName().isBlank()) {
+            meta.put("shiftName", optDto.getShiftName().trim());
+        }
+        if (optDto.getLocation() != null && !optDto.getLocation().isBlank()) {
+            meta.put("location", optDto.getLocation().trim());
+        }
+        if (optDto.getRequirements() != null && !optDto.getRequirements().isBlank()) {
+            meta.put("requirements", optDto.getRequirements().trim());
+        }
+        if (optDto.getFeeCents() != null) {
+            meta.put("feeCents", optDto.getFeeCents());
+        }
+
         return RegistrationOption.builder()
                 .formVersion(version)
                 .job(job)
                 .externalRefId(optDto.getExternalRefId())
                 .optionType(optDto.getOptionType())
                 .label(optDto.getLabel())
-                .metadataJson(optDto.getMetadataJson() != null ? optDto.getMetadataJson() : objectMapper.createObjectNode())
+                .metadataJson(meta)
                 .visibleToRolesJson(optDto.getVisibleToRoles() != null
                         ? objectMapper.valueToTree(optDto.getVisibleToRoles())
                         : objectMapper.createArrayNode())
@@ -489,6 +523,123 @@ public class RegistrationFormService {
                 .reservedCount(0)
                 .sortOrder(optDto.getSortOrder() != null ? optDto.getSortOrder() : defaultSortOrder)
                 .build();
+    }
+
+    private void validateRoleAssignments(JsonNode schemaJson) {
+        if (schemaJson == null || !schemaJson.isObject()) {
+            return;
+        }
+        JsonNode fieldsNode = schemaJson.get("fields");
+        if (fieldsNode == null || !fieldsNode.isArray()) {
+            return;
+        }
+        for (JsonNode field : fieldsNode) {
+            JsonNode roleAssignments = field.get("roleAssignments");
+            if (hasNonEmptyRoleAssignments(roleAssignments)) {
+                String type = field.path("type").asText("").trim().toLowerCase(Locale.ROOT);
+                if (!CHOICE_FIELD_TYPES.contains(type)) {
+                    throw new IllegalArgumentException("Role assignments are only allowed on non-free-text choice questions");
+                }
+            }
+            JsonNode ageRoleAssignments = field.get("ageRoleAssignments");
+            if (ageRoleAssignments != null && !ageRoleAssignments.isNull()) {
+                if (!ageRoleAssignments.isArray()) {
+                    throw new IllegalArgumentException("ageRoleAssignments must be an array");
+                }
+                if (!ageRoleAssignments.isEmpty()) {
+                    if (!isDobField(field)) {
+                        throw new IllegalArgumentException("Age-based role assignments are only allowed on Date of Birth fields");
+                    }
+                    for (JsonNode rule : ageRoleAssignments) {
+                        validateAgeRoleRule(rule);
+                    }
+                }
+            }
+        }
+    }
+
+    private boolean isDobField(JsonNode field) {
+        String type = field.path("type").asText("").trim().toLowerCase(Locale.ROOT);
+        if (!"date".equals(type)) {
+            return false;
+        }
+        String category = field.path("category").asText("").trim().toUpperCase(Locale.ROOT);
+        if ("DOB".equals(category) || "DATE_OF_BIRTH".equals(category)) {
+            return true;
+        }
+        String id = field.path("id").asText("").trim().toLowerCase(Locale.ROOT);
+        String label = field.path("label").asText("").trim().toLowerCase(Locale.ROOT);
+        return containsDobToken(id) || containsDobToken(label);
+    }
+
+    private boolean containsDobToken(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        String normalized = value.replaceAll("[\\s_-]+", "");
+        return normalized.contains("dob")
+                || normalized.contains("dateofbirth")
+                || normalized.contains("birthdate");
+    }
+
+    private void validateAgeRoleRule(JsonNode rule) {
+        if (rule == null || !rule.isObject()) {
+            throw new IllegalArgumentException("Each ageRoleAssignments entry must be an object");
+        }
+        String rawOp = rule.path("operator").asText("").trim();
+        String op = switch (rawOp.toLowerCase(Locale.ROOT)) {
+            case "gt", ">" -> "gt";
+            case "lt", "<" -> "lt";
+            case "eq", "=" -> "eq";
+            case "gte", ">=" -> "gte";
+            case "lte", "<=" -> "lte";
+            case "between" -> "between";
+            default -> null;
+        };
+        if (op == null) {
+            throw new IllegalArgumentException("Invalid ageRoleAssignments operator: " + rawOp);
+        }
+        if ("between".equals(op)) {
+            if (!rule.hasNonNull("minAge") || !rule.get("minAge").isIntegralNumber()
+                    || !rule.hasNonNull("maxAge") || !rule.get("maxAge").isIntegralNumber()) {
+                throw new IllegalArgumentException("minAge and maxAge integers are required for 'between' operator");
+            }
+            int minAge = rule.get("minAge").asInt();
+            int maxAge = rule.get("maxAge").asInt();
+            if (minAge < 0 || maxAge < 0 || minAge > maxAge) {
+                throw new IllegalArgumentException("ageRoleAssignments 'between' requires 0 <= minAge <= maxAge");
+            }
+        } else {
+            if (!rule.hasNonNull("age") || !rule.get("age").isIntegralNumber()) {
+                throw new IllegalArgumentException("Integer 'age' is required for operator: " + op);
+            }
+            int age = rule.get("age").asInt();
+            if (age < 0) {
+                throw new IllegalArgumentException("ageRoleAssignments 'age' must be >= 0");
+            }
+        }
+    }
+
+    private boolean hasNonEmptyRoleAssignments(JsonNode roleAssignments) {
+        if (roleAssignments == null || roleAssignments.isNull()) {
+            return false;
+        }
+        if (roleAssignments.isObject()) {
+            for (Map.Entry<String, JsonNode> entry : roleAssignments.properties()) {
+                JsonNode val = entry.getValue();
+                if (val != null && val.isArray() && !val.isEmpty()) {
+                    return true;
+                }
+                if (val != null && val.isTextual() && !val.asText().isBlank()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (roleAssignments.isArray()) {
+            return !roleAssignments.isEmpty();
+        }
+        return false;
     }
 
     private List<PublicJobDto> buildPublicJobs(
@@ -518,6 +669,8 @@ public class RegistrationFormService {
                     .location(job.getLocation())
                     .requirements(job.getRequirements())
                     .sortOrder(job.getSortOrder())
+                    .minAge(job.getMinAge())
+                    .maxAge(job.getMaxAge())
                     .shifts(shifts)
                     .build());
         }

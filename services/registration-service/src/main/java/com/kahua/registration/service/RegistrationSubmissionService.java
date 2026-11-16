@@ -14,7 +14,9 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 
 @Service
@@ -24,6 +26,7 @@ public class RegistrationSubmissionService {
     private static final Set<String> FORBIDDEN_PUBLIC_FIELDS = Set.of(
             "adminFields", "adminFieldsJson", "paymentStatus", "status", "syncStatus", "confirmationCode"
     );
+    private static final Set<String> CHOICE_FIELD_TYPES = Set.of("select", "multi-select", "radio", "checkbox");
     private static final List<SubmissionStatus> QUOTA_COUNTED_STATUSES =
             List.of(SubmissionStatus.SUBMITTED, SubmissionStatus.WAITLISTED);
     private static final String CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -193,11 +196,19 @@ public class RegistrationSubmissionService {
                 true,
                 resolved.activeRoles());
 
+        Set<String> questionRoleCodes = extractQuestionAssignedRoles(
+                form, version, eval.sanitizedAnswers(), submission.getParticipantProfileJson());
+        List<String> grantedQuestionRoles = registrationRoleService.grantQuestionAssignedRoles(
+                form, submission.getAccountUserId(), questionRoleCodes);
+        Set<String> mergedRoles = new LinkedHashSet<>(resolved.activeRoles());
+        mergedRoles.addAll(grantedQuestionRoles);
+        List<String> finalActiveRoles = List.copyOf(mergedRoles);
+
         submission.setAnswersJson(eval.sanitizedAnswers());
         submission.setAppliedWindowId(activeWindow != null ? activeWindow.getWindowId() : null);
         submission.setFeeSnapshotJson(activeWindow != null && activeWindow.getFeeTier() != null
                 ? activeWindow.getFeeTier() : objectMapper.createObjectNode());
-        submission.setActiveRolesJson(objectMapper.valueToTree(resolved.activeRoles()));
+        submission.setActiveRolesJson(objectMapper.valueToTree(finalActiveRoles));
         submission.setAppliedLinkCode(resolved.appliedLinkCode());
 
         // Reserve capacity atomically
@@ -213,10 +224,11 @@ public class RegistrationSubmissionService {
             if (!option.getFormVersion().getId().equals(version.getId())) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Option does not belong to active form version");
             }
-            if (!registrationRoleService.isOptionVisibleToRoles(option, resolved.activeRoles())) {
+            if (!registrationRoleService.isOptionVisibleToRoles(option, finalActiveRoles)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                         "Option is not available for your registration role: " + option.getLabel());
             }
+            validateJobAgeLimits(option, eval.sanitizedAnswers(), version, form);
             if (allowedOptionIds != null
                     && !allowedOptionIds.contains(option.getId().toString())
                     && (option.getExternalRefId() == null || !allowedOptionIds.contains(option.getExternalRefId()))) {
@@ -353,6 +365,7 @@ public class RegistrationSubmissionService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "New option is not available for your registration role: " + newOption.getLabel());
         }
+        validateJobAgeLimits(newOption, submission.getAnswersJson(), version, form);
 
         int reserved = optionRepository.reserveCapacity(newOption.getId());
         if (reserved == 0) {
@@ -639,6 +652,245 @@ public class RegistrationSubmissionService {
                         .status(sel.getStatus())
                         .build())
                 .toList();
+    }
+
+    private Set<String> extractQuestionAssignedRoles(
+            RegistrationForm form,
+            RegistrationFormVersion version,
+            JsonNode answersJson,
+            JsonNode participantProfileJson) {
+        JsonNode schemaJson = version.getSchemaJson();
+        if (schemaJson == null || !schemaJson.isObject()) {
+            return Set.of();
+        }
+        JsonNode fieldsNode = schemaJson.get("fields");
+        if (fieldsNode == null || !fieldsNode.isArray()) {
+            return Set.of();
+        }
+        Set<String> roleCodes = new LinkedHashSet<>();
+        for (JsonNode field : fieldsNode) {
+            String type = field.path("type").asText("").trim().toLowerCase(Locale.ROOT);
+            String fieldId = field.path("id").asText("").trim();
+
+            JsonNode roleAssignments = field.get("roleAssignments");
+            if (CHOICE_FIELD_TYPES.contains(type) && roleAssignments != null && !roleAssignments.isNull()
+                    && !fieldId.isEmpty() && answersJson != null && answersJson.hasNonNull(fieldId)) {
+                List<String> selectedValues = extractAnswerValues(answersJson.get(fieldId));
+                if (!selectedValues.isEmpty()) {
+                    if (roleAssignments.isObject()) {
+                        for (String val : selectedValues) {
+                            collectRoleCodes(roleAssignments.get(val), roleCodes);
+                        }
+                    } else if (roleAssignments.isArray()) {
+                        Set<String> selectedSet = new HashSet<>(selectedValues);
+                        for (JsonNode entry : roleAssignments) {
+                            String optionVal = entry.path("optionValue").asText("").trim();
+                            if (!optionVal.isEmpty() && selectedSet.contains(optionVal)) {
+                                collectRoleCodes(entry.get("roleCodes"), roleCodes);
+                            }
+                        }
+                    }
+                }
+            }
+
+            JsonNode ageRoleAssignments = field.get("ageRoleAssignments");
+            if (isDobField(field) && ageRoleAssignments != null && ageRoleAssignments.isArray() && !ageRoleAssignments.isEmpty()) {
+                String dobText = resolveDobTextForField(fieldId, answersJson, participantProfileJson);
+                if (dobText != null) {
+                    LocalDate dob = parseDob(dobText);
+                    Integer age = conditionalLogicEvaluator.calculateAgeAtEventDate(
+                            dob, version.getConfigJson(), form.getEventTimezone());
+                    if (age != null) {
+                        for (JsonNode rule : ageRoleAssignments) {
+                            if (matchesAgeRule(age, rule)) {
+                                collectRoleCodes(rule.get("roleCodes"), roleCodes);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return roleCodes;
+    }
+
+    private boolean isDobField(JsonNode field) {
+        String type = field.path("type").asText("").trim().toLowerCase(Locale.ROOT);
+        if (!"date".equals(type)) {
+            return false;
+        }
+        String category = field.path("category").asText("").trim().toUpperCase(Locale.ROOT);
+        if ("DOB".equals(category) || "DATE_OF_BIRTH".equals(category)) {
+            return true;
+        }
+        String id = field.path("id").asText("").trim().toLowerCase(Locale.ROOT);
+        String label = field.path("label").asText("").trim().toLowerCase(Locale.ROOT);
+        return containsDobToken(id) || containsDobToken(label);
+    }
+
+    private boolean containsDobToken(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        String normalized = value.replaceAll("[\\s_-]+", "");
+        return normalized.contains("dob")
+                || normalized.contains("dateofbirth")
+                || normalized.contains("birthdate");
+    }
+
+    private String resolveDobTextForField(String fieldId, JsonNode answersJson, JsonNode participantProfileJson) {
+        if (!fieldId.isEmpty() && answersJson != null && answersJson.hasNonNull(fieldId)) {
+            String text = answersJson.get(fieldId).asText("").trim();
+            if (!text.isEmpty()) {
+                return text;
+            }
+        }
+        if (participantProfileJson != null && participantProfileJson.isObject()) {
+            for (String key : List.of("dateOfBirth", "dob")) {
+                if (participantProfileJson.hasNonNull(key)) {
+                    String text = participantProfileJson.get(key).asText("").trim();
+                    if (!text.isEmpty()) {
+                        return text;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private boolean matchesAgeRule(int age, JsonNode rule) {
+        if (rule == null || !rule.isObject()) {
+            return false;
+        }
+        String rawOp = rule.path("operator").asText("").trim().toLowerCase(Locale.ROOT);
+        return switch (rawOp) {
+            case "gt", ">" -> rule.hasNonNull("age") && age > rule.get("age").asInt();
+            case "lt", "<" -> rule.hasNonNull("age") && age < rule.get("age").asInt();
+            case "eq", "=" -> rule.hasNonNull("age") && age == rule.get("age").asInt();
+            case "gte", ">=" -> rule.hasNonNull("age") && age >= rule.get("age").asInt();
+            case "lte", "<=" -> rule.hasNonNull("age") && age <= rule.get("age").asInt();
+            case "between" -> rule.hasNonNull("minAge") && rule.hasNonNull("maxAge")
+                    && age >= rule.get("minAge").asInt() && age <= rule.get("maxAge").asInt();
+            default -> false;
+        };
+    }
+
+    private List<String> extractAnswerValues(JsonNode answerNode) {
+        if (answerNode == null || answerNode.isNull()) {
+            return List.of();
+        }
+        List<String> values = new ArrayList<>();
+        if (answerNode.isArray()) {
+            for (JsonNode item : answerNode) {
+                if (item != null && !item.isNull()) {
+                    String text = item.asText("").trim();
+                    if (!text.isEmpty()) {
+                        values.add(text);
+                    }
+                }
+            }
+        } else {
+            String text = answerNode.asText("").trim();
+            if (!text.isEmpty()) {
+                values.add(text);
+            }
+        }
+        return values;
+    }
+
+    private void collectRoleCodes(JsonNode node, Set<String> target) {
+        if (node == null || node.isNull()) {
+            return;
+        }
+        if (node.isArray()) {
+            for (JsonNode item : node) {
+                if (item != null && !item.isNull()) {
+                    String code = item.asText("").trim();
+                    if (!code.isEmpty()) {
+                        target.add(code);
+                    }
+                }
+            }
+        } else if (node.isTextual()) {
+            String code = node.asText("").trim();
+            if (!code.isEmpty()) {
+                target.add(code);
+            }
+        }
+    }
+
+    private void validateJobAgeLimits(
+            RegistrationOption option,
+            JsonNode answersJson,
+            RegistrationFormVersion version,
+            RegistrationForm form) {
+        RegistrationJob job = option.getJob();
+        if (job == null || (job.getMinAge() == null && job.getMaxAge() == null)) {
+            return;
+        }
+        LocalDate dob = extractDobFromAnswers(version.getSchemaJson(), answersJson);
+        if (dob == null) {
+            return;
+        }
+        Integer age = conditionalLogicEvaluator.calculateAgeAtEventDate(
+                dob, version.getConfigJson(), form.getEventTimezone());
+        if (age == null) {
+            return;
+        }
+        if (job.getMinAge() != null && age < job.getMinAge()) {
+            throw new IllegalArgumentException(
+                    "You must be at least " + job.getMinAge() + " years old for job: " + job.getTitle());
+        }
+        if (job.getMaxAge() != null && age > job.getMaxAge()) {
+            throw new IllegalArgumentException(
+                    "You must be at most " + job.getMaxAge() + " years old for job: " + job.getTitle());
+        }
+    }
+
+    private LocalDate extractDobFromAnswers(JsonNode schemaJson, JsonNode answersJson) {
+        if (answersJson == null || !answersJson.isObject()) {
+            return null;
+        }
+        if (schemaJson != null && schemaJson.has("fields") && schemaJson.get("fields").isArray()) {
+            for (JsonNode field : schemaJson.get("fields")) {
+                String id = field.path("id").asText("").trim();
+                String category = field.path("category").asText("").trim().toUpperCase(Locale.ROOT);
+                String lowerId = id.toLowerCase(Locale.ROOT);
+                boolean isDobField = "DOB".equals(category)
+                        || "DATE_OF_BIRTH".equals(category)
+                        || lowerId.contains("dob")
+                        || lowerId.contains("date_of_birth")
+                        || lowerId.contains("dateofbirth");
+                if (isDobField && !id.isEmpty() && answersJson.hasNonNull(id)) {
+                    String text = answersJson.get(id).asText("").trim();
+                    if (!text.isEmpty()) {
+                        return parseDob(text);
+                    }
+                }
+            }
+        }
+        for (Map.Entry<String, JsonNode> entry : answersJson.properties()) {
+            String lowerKey = entry.getKey().toLowerCase(Locale.ROOT);
+            if (lowerKey.contains("dob") || lowerKey.contains("date_of_birth") || lowerKey.contains("dateofbirth")) {
+                if (entry.getValue() != null && !entry.getValue().isNull()) {
+                    String text = entry.getValue().asText("").trim();
+                    if (!text.isEmpty()) {
+                        return parseDob(text);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private LocalDate parseDob(String text) {
+        try {
+            String normalized = (text.length() >= 10 && text.charAt(4) == '-' && text.charAt(7) == '-')
+                    ? text.substring(0, 10)
+                    : text;
+            return LocalDate.parse(normalized);
+        } catch (DateTimeParseException e) {
+            throw new IllegalArgumentException("Invalid date of birth format: " + text);
+        }
     }
 
     private List<SignedAgreementResponseDto> mapAgreements(UUID submissionId) {

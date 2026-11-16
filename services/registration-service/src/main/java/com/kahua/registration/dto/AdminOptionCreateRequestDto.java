@@ -33,6 +33,12 @@ public class AdminOptionCreateRequestDto {
 
     private Integer sortOrder;
 
+    private String startTime;
+    private String endTime;
+    private Integer feeCents;
+    private String location;
+    private String requirements;
+
     public void setShiftName(String shiftName) {
         if ((this.label == null || this.label.isBlank()) && shiftName != null) {
             this.label = shiftName;
