@@ -20,5 +20,8 @@ public class AdminFormVersionCreateRequestDto {
     private JsonNode cutoffWindowsJson;
 
     @Valid
+    private List<AdminJobCreateRequestDto> jobs;
+
+    @Valid
     private List<AdminOptionCreateRequestDto> options;
 }

@@ -27,11 +27,22 @@ public class PublicRegistrationController {
     @GetMapping("/forms/{slug}")
     public ResponseEntity<PublicFormResponseDto> getFormBySlug(
             @PathVariable String slug,
+            @RequestParam(required = false) String r,
+            @RequestParam(required = false) List<String> previewRoles,
             Authentication auth) {
         boolean isAdminPreview = auth != null && auth.isAuthenticated() && auth.getAuthorities().stream()
                 .map(GrantedAuthority::getAuthority)
-                .anyMatch(a -> a.equalsIgnoreCase("ROLE_ADMIN") || a.equalsIgnoreCase("ROLE_SUPERADMIN"));
-        return ResponseEntity.ok(formService.getPublicFormBySlug(slug, isAdminPreview));
+                .map(String::toUpperCase)
+                .anyMatch(a -> a.equals("ROLE_ADMIN")
+                        || a.equals("ADMIN")
+                        || a.equals("ROLE_SUPERADMIN")
+                        || a.equals("SUPERADMIN")
+                        || a.equals("ROLE_SUPER_ADMIN")
+                        || a.equals("SUPER_ADMIN")
+                        || a.equals("ROLE_OWNER")
+                        || a.equals("OWNER"));
+        String currentUserId = (auth != null && auth.isAuthenticated()) ? auth.getName() : null;
+        return ResponseEntity.ok(formService.getPublicFormBySlug(slug, isAdminPreview, currentUserId, r, previewRoles));
     }
 
     @PostMapping("/forms/{slug}/drafts")

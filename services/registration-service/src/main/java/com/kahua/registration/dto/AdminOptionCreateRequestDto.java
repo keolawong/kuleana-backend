@@ -7,11 +7,16 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.List;
+import java.util.UUID;
+
 @Data
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
 public class AdminOptionCreateRequestDto {
+    private UUID jobId;
+
     private String externalRefId;
 
     @NotBlank
@@ -22,5 +27,19 @@ public class AdminOptionCreateRequestDto {
 
     private JsonNode metadataJson;
 
+    private List<String> visibleToRoles;
+
     private Integer maxCapacity;
+
+    private Integer sortOrder;
+
+    public void setShiftName(String shiftName) {
+        if ((this.label == null || this.label.isBlank()) && shiftName != null) {
+            this.label = shiftName;
+        }
+    }
+
+    public String getShiftName() {
+        return this.label;
+    }
 }

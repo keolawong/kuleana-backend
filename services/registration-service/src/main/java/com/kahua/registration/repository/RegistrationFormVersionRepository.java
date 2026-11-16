@@ -9,6 +9,8 @@ import java.util.UUID;
 
 public interface RegistrationFormVersionRepository extends JpaRepository<RegistrationFormVersion, UUID> {
     Optional<RegistrationFormVersion> findTopByFormIdOrderByVersionDesc(UUID formId);
+    Optional<RegistrationFormVersion> findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(UUID formId, Integer minVersion);
     List<RegistrationFormVersion> findByFormIdOrderByVersionDesc(UUID formId);
     Optional<RegistrationFormVersion> findByFormIdAndVersion(UUID formId, Integer version);
+    List<RegistrationFormVersion> findByFormOrgId(UUID orgId);
 }

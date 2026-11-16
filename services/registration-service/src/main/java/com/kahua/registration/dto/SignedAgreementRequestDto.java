@@ -20,10 +20,11 @@ public class SignedAgreementRequestDto {
     @NotBlank
     private String participantId;
 
-    @NotBlank
     private String participantName;
 
     private String participantDob;
+
+    private Boolean isMinorDeclared;
 
     @NotNull
     private Boolean esignConsentAccepted;

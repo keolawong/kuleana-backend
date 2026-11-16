@@ -41,6 +41,7 @@ public class RegistrationSubmissionService {
     private final ConditionalLogicEvaluator conditionalLogicEvaluator;
     private final CutoffWindowEvaluator cutoffWindowEvaluator;
     private final EsignAgreementService esignAgreementService;
+    private final RegistrationRoleService registrationRoleService;
     private final CloudTasksService cloudTasksService;
     private final ObjectMapper objectMapper;
     private final Clock clock;
@@ -51,11 +52,14 @@ public class RegistrationSubmissionService {
 
         RegistrationForm form = formRepository.findBySlugAndIsActiveTrue(slug)
                 .orElseThrow(() -> new EntityNotFoundException("Registration form not found: " + slug));
-        RegistrationFormVersion version = versionRepository.findTopByFormIdOrderByVersionDesc(form.getId())
+        RegistrationFormVersion version = versionRepository.findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(form.getId(), 0)
                 .orElseThrow(() -> new EntityNotFoundException("No published version for form: " + slug));
 
         CutoffWindowResultDto activeWindow = cutoffWindowEvaluator.verifyWindowForAction(
                 form, version.getCutoffWindowsJson(), req.getExpectedWindowId(), "REGISTER");
+
+        RegistrationRoleService.ResolvedRolesResult resolved =
+                registrationRoleService.resolveActiveRoles(form, currentUserId, req.getLinkCode());
 
         ConditionalLogicEvaluator.EvaluationResult eval = conditionalLogicEvaluator.evaluateAndSanitize(
                 version.getSchemaJson(),
@@ -64,7 +68,8 @@ public class RegistrationSubmissionService {
                 form.getEventTimezone(),
                 req.getParticipantProfile(),
                 req.getAnswers(),
-                false);
+                false,
+                resolved.activeRoles());
 
         String participantKey = resolveParticipantKey(req.getParticipantKey(), currentUserId, req.getParticipantProfile());
 
@@ -80,6 +85,8 @@ public class RegistrationSubmissionService {
                 .appliedWindowId(activeWindow != null ? activeWindow.getWindowId() : null)
                 .feeSnapshotJson(activeWindow != null && activeWindow.getFeeTier() != null
                         ? activeWindow.getFeeTier() : objectMapper.createObjectNode())
+                .activeRolesJson(objectMapper.valueToTree(resolved.activeRoles()))
+                .appliedLinkCode(resolved.appliedLinkCode())
                 .paymentStatus(PaymentStatus.NOT_REQUIRED)
                 .syncStatus(SyncStatus.PENDING)
                 .status(SubmissionStatus.DRAFT)
@@ -105,7 +112,7 @@ public class RegistrationSubmissionService {
         RegistrationFormVersion version = req.getFormVersionId() != null
                 ? versionRepository.findById(req.getFormVersionId())
                     .orElseThrow(() -> new EntityNotFoundException("Form version not found: " + req.getFormVersionId()))
-                : versionRepository.findTopByFormIdOrderByVersionDesc(form.getId())
+                : versionRepository.findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(form.getId(), 0)
                     .orElseThrow(() -> new EntityNotFoundException("No published version for form: " + slug));
 
         if (!version.getForm().getId().equals(form.getId())) {
@@ -172,6 +179,10 @@ public class RegistrationSubmissionService {
 
         enforceQuotasWithLock(form, version, submission.getAccountUserId(), submission.getParticipantKey());
 
+        String effectiveLinkCode = req.getLinkCode() != null ? req.getLinkCode() : submission.getAppliedLinkCode();
+        RegistrationRoleService.ResolvedRolesResult resolved =
+                registrationRoleService.resolveActiveRoles(form, submission.getAccountUserId(), effectiveLinkCode);
+
         ConditionalLogicEvaluator.EvaluationResult eval = conditionalLogicEvaluator.evaluateAndSanitize(
                 version.getSchemaJson(),
                 version.getLogicRulesJson(),
@@ -179,12 +190,15 @@ public class RegistrationSubmissionService {
                 form.getEventTimezone(),
                 submission.getParticipantProfileJson(),
                 req.getAnswers() != null ? req.getAnswers() : submission.getAnswersJson(),
-                true);
+                true,
+                resolved.activeRoles());
 
         submission.setAnswersJson(eval.sanitizedAnswers());
         submission.setAppliedWindowId(activeWindow != null ? activeWindow.getWindowId() : null);
         submission.setFeeSnapshotJson(activeWindow != null && activeWindow.getFeeTier() != null
                 ? activeWindow.getFeeTier() : objectMapper.createObjectNode());
+        submission.setActiveRolesJson(objectMapper.valueToTree(resolved.activeRoles()));
+        submission.setAppliedLinkCode(resolved.appliedLinkCode());
 
         // Reserve capacity atomically
         List<UUID> optionIds = req.getSelectedOptionIds() != null ? req.getSelectedOptionIds() : List.of();
@@ -198,6 +212,10 @@ public class RegistrationSubmissionService {
                     .orElseThrow(() -> new EntityNotFoundException("Registration option not found: " + optionId));
             if (!option.getFormVersion().getId().equals(version.getId())) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Option does not belong to active form version");
+            }
+            if (!registrationRoleService.isOptionVisibleToRoles(option, resolved.activeRoles())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Option is not available for your registration role: " + option.getLabel());
             }
             if (allowedOptionIds != null
                     && !allowedOptionIds.contains(option.getId().toString())
@@ -275,6 +293,10 @@ public class RegistrationSubmissionService {
             submission.setParticipantProfileJson(req.getParticipantProfile());
         }
 
+        String effectiveLinkCode = req.getLinkCode() != null ? req.getLinkCode() : submission.getAppliedLinkCode();
+        RegistrationRoleService.ResolvedRolesResult resolved =
+                registrationRoleService.resolveActiveRoles(form, currentUserId, effectiveLinkCode);
+
         ConditionalLogicEvaluator.EvaluationResult eval = conditionalLogicEvaluator.evaluateAndSanitize(
                 version.getSchemaJson(),
                 version.getLogicRulesJson(),
@@ -282,9 +304,12 @@ public class RegistrationSubmissionService {
                 form.getEventTimezone(),
                 submission.getParticipantProfileJson(),
                 req.getAnswers() != null ? req.getAnswers() : submission.getAnswersJson(),
-                submission.getStatus() != SubmissionStatus.DRAFT);
+                submission.getStatus() != SubmissionStatus.DRAFT,
+                resolved.activeRoles());
 
         submission.setAnswersJson(eval.sanitizedAnswers());
+        submission.setActiveRolesJson(objectMapper.valueToTree(resolved.activeRoles()));
+        submission.setAppliedLinkCode(resolved.appliedLinkCode());
         RegistrationSubmission saved = submissionRepository.save(submission);
 
         if (saved.getStatus() != SubmissionStatus.DRAFT) {
@@ -321,6 +346,12 @@ public class RegistrationSubmissionService {
                 .orElseThrow(() -> new EntityNotFoundException("New option not found: " + req.getNewOptionId()));
         if (!newOption.getFormVersion().getId().equals(version.getId())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "New option does not belong to form version");
+        }
+        RegistrationRoleService.ResolvedRolesResult resolved =
+                registrationRoleService.resolveActiveRoles(form, currentUserId, submission.getAppliedLinkCode());
+        if (!registrationRoleService.isOptionVisibleToRoles(newOption, resolved.activeRoles())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "New option is not available for your registration role: " + newOption.getLabel());
         }
 
         int reserved = optionRepository.reserveCapacity(newOption.getId());
@@ -559,6 +590,8 @@ public class RegistrationSubmissionService {
                 .paymentStatus(s.getPaymentStatus())
                 .status(s.getStatus())
                 .confirmationCode(s.getConfirmationCode())
+                .activeRoles(registrationRoleService.extractVisibleToRoles(s.getActiveRolesJson()))
+                .appliedLinkCode(s.getAppliedLinkCode())
                 .selections(mapSelections(s.getId()))
                 .signedAgreements(mapAgreements(s.getId()))
                 .createdAtUtc(s.getCreatedAtUtc())
@@ -585,6 +618,8 @@ public class RegistrationSubmissionService {
                 .syncStatus(s.getSyncStatus())
                 .status(s.getStatus())
                 .confirmationCode(s.getConfirmationCode())
+                .activeRoles(registrationRoleService.extractVisibleToRoles(s.getActiveRolesJson()))
+                .appliedLinkCode(s.getAppliedLinkCode())
                 .selections(mapSelections(s.getId()))
                 .signedAgreements(mapAgreements(s.getId()))
                 .createdAtUtc(s.getCreatedAtUtc())
@@ -599,7 +634,6 @@ public class RegistrationSubmissionService {
                 .map(sel -> SelectionResponseDto.builder()
                         .id(sel.getId())
                         .optionId(sel.getOption().getId())
-                        .externalRefId(sel.getOption().getExternalRefId())
                         .optionType(sel.getOption().getOptionType())
                         .label(sel.getOption().getLabel())
                         .status(sel.getStatus())

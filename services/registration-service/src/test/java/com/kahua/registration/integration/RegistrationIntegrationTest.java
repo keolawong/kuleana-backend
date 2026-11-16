@@ -329,6 +329,507 @@ class RegistrationIntegrationTest {
                         .header("X-Org-Id", orgId.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].slug").value("fiesta-2026"));
+
+        // Owner of same org succeeds
+        String ownerToken = buildJwt("owner@example.com", "ROLE_OWNER", orgId);
+        mockMvc.perform(get("/api/registration/admin/forms")
+                        .header("Authorization", ownerToken)
+                        .header("X-Org-Id", orgId.toString()))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void createFormRequiresTitleAndEventOperation() throws Exception {
+        String ownerToken = buildJwt("owner@example.com", "ROLE_OWNER", orgId);
+
+        // Missing externalEventId -> 400
+        mockMvc.perform(post("/api/registration/admin/forms")
+                        .header("Authorization", ownerToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"slug\":\"missing-event\",\"title\":\"Spring Showcase\",\"formMode\":\"GENERAL_EVENT\"}"))
+                .andExpect(status().isBadRequest());
+
+        // Missing title -> 400
+        mockMvc.perform(post("/api/registration/admin/forms")
+                        .header("Authorization", ownerToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"slug\":\"missing-title\",\"externalEventId\":\"op-123\",\"formMode\":\"GENERAL_EVENT\"}"))
+                .andExpect(status().isBadRequest());
+
+        // Both title and externalEventId provided -> 201
+        mockMvc.perform(post("/api/registration/admin/forms")
+                        .header("Authorization", ownerToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"slug\":\"valid-showcase\",\"title\":\"Spring Showcase\",\"externalEventId\":\"op-123\",\"formMode\":\"GENERAL_EVENT\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.title").value("Spring Showcase"))
+                .andExpect(jsonPath("$.externalEventId").value("op-123"));
+    }
+
+    @Test
+    void updateFormDetailsAndPublishMultipleVersions() throws Exception {
+        String adminToken = buildJwt("admin@example.com", "ROLE_ADMIN", orgId);
+
+        // Edit form metadata via PUT /api/registration/admin/forms/{formId}
+        mockMvc.perform(put("/api/registration/admin/forms/" + liveForm.getId())
+                        .header("Authorization", adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "title": "2026 Volunteer Sign-up (Updated)",
+                              "externalEventId": "event-999",
+                              "formMode": "SHIFTS_AND_ROLES",
+                              "description": "Updated sign-up instructions",
+                              "eventTimezone": "America/Denver",
+                              "isActive": true
+                            }
+                            """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("2026 Volunteer Sign-up (Updated)"))
+                .andExpect(jsonPath("$.externalEventId").value("event-999"))
+                .andExpect(jsonPath("$.description").value("Updated sign-up instructions"));
+
+        // Publish a new form version (v2) for the existing page
+        mockMvc.perform(post("/api/registration/admin/forms/" + liveForm.getId() + "/versions")
+                        .header("Authorization", adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "schemaJson": {"fields": [{"id": "tshirt", "type": "text", "label": "Shirt Size"}]},
+                              "logicRulesJson": [],
+                              "configJson": {"defaultMaxSubmissionsPerAccount": 3},
+                              "cutoffWindowsJson": []
+                            }
+                            """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.version").value(2));
+
+        // Verify admin form detail reflects updated title and new active version v2
+        mockMvc.perform(get("/api/registration/admin/forms/" + liveForm.getId())
+                        .header("Authorization", adminToken)
+                        .header("X-Org-Id", orgId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("2026 Volunteer Sign-up (Updated)"))
+                .andExpect(jsonPath("$.externalEventId").value("event-999"))
+                .andExpect(jsonPath("$.activeVersion").value(2));
+    }
+
+    @Test
+    void saveFormDraftWithoutPublishingAndPreview() throws Exception {
+        String adminToken = buildJwt("admin@example.com", "ROLE_ADMIN", orgId);
+
+        // 1. Create a brand new unpublished form
+        String createRes = mockMvc.perform(post("/api/registration/admin/forms")
+                        .header("Authorization", adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "title": "2026 Summer Gala",
+                              "slug": "2026-summer-gala",
+                              "externalEventId": "event-gala-2026",
+                              "formMode": "GENERAL_EVENT",
+                              "description": "Annual gala sign-up"
+                            }
+                            """))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+
+        JsonNode createdNode = objectMapper.readTree(createRes);
+        String galaFormId = createdNode.get("id").asText();
+
+        // 2. Admin preview of unpublished form succeeds without 404 error
+        mockMvc.perform(get("/api/registration/forms/2026-summer-gala")
+                        .header("Authorization", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.slug").value("2026-summer-gala"))
+                .andExpect(jsonPath("$.previewAllowed").value(true));
+
+        // 3. Save draft with questions and options without publishing (publish: false)
+        mockMvc.perform(put("/api/registration/admin/forms/" + galaFormId)
+                        .header("Authorization", adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "title": "2026 Summer Gala Draft",
+                              "externalEventId": "event-gala-2026",
+                              "formMode": "GENERAL_EVENT",
+                              "description": "Draft gala description",
+                              "schemaJson": {
+                                "fields": [
+                                  {"id": "dietary", "type": "text", "label": "Dietary Restrictions", "required": true}
+                                ]
+                              },
+                              "options": [
+                                {"optionType": "GENERAL", "label": "VIP Table", "maxCapacity": 50}
+                              ],
+                              "publish": false
+                            }
+                            """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("2026 Summer Gala Draft"))
+                .andExpect(jsonPath("$.schemaJson.fields[0].id").value("dietary"))
+                .andExpect(jsonPath("$.options[0].label").value("VIP Table"))
+                .andExpect(jsonPath("$.hasDraft").value(true));
+
+        // 4. Admin preview shows the saved draft questions and options
+        mockMvc.perform(get("/api/registration/forms/2026-summer-gala")
+                        .header("Authorization", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.schemaJson.fields[0].id").value("dietary"))
+                .andExpect(jsonPath("$.options[0].label").value("VIP Table"))
+                .andExpect(jsonPath("$.previewAllowed").value(true));
+
+        // 5. Unauthenticated public access does NOT see draft
+        mockMvc.perform(get("/api/registration/forms/2026-summer-gala"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.live").value(false))
+                .andExpect(jsonPath("$.schemaJson").doesNotExist());
+
+        // 6. Now publish version 1
+        mockMvc.perform(put("/api/registration/admin/forms/" + galaFormId)
+                        .header("Authorization", adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "title": "2026 Summer Gala (Official)",
+                              "externalEventId": "event-gala-2026",
+                              "formMode": "GENERAL_EVENT",
+                              "schemaJson": {
+                                "fields": [
+                                  {"id": "dietary", "type": "text", "label": "Dietary Restrictions", "required": true}
+                                ]
+                              },
+                              "options": [
+                                {"optionType": "GENERAL", "label": "VIP Table", "maxCapacity": 50}
+                              ],
+                              "publish": true
+                            }
+                            """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.publishedVersion").value(1))
+                .andExpect(jsonPath("$.activeVersion").value(1));
+    }
+
+    @Test
+    void jobGroupedPublicFormOmitsExternalRefIdAndJobIds() throws Exception {
+        String adminToken = buildJwt("admin@example.com", "ROLE_ADMIN", orgId);
+
+        String createRes = mockMvc.perform(post("/api/registration/admin/forms")
+                        .header("Authorization", adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "title": "Job Grouped Event",
+                              "slug": "job-grouped-event",
+                              "externalEventId": "event-jobs-1",
+                              "formMode": "SHIFTS_AND_ROLES"
+                            }
+                            """))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+
+        String formId = objectMapper.readTree(createRes).get("id").asText();
+        String secretShiftUuid = UUID.randomUUID().toString();
+
+        mockMvc.perform(put("/api/registration/admin/forms/" + formId)
+                        .header("Authorization", adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "title": "Job Grouped Event",
+                              "schemaJson": {"fields": []},
+                              "jobs": [
+                                {
+                                  "title": "Gate Hospitality",
+                                  "description": "Greet guests at the main gate",
+                                  "location": "North Gate",
+                                  "requirements": "Must be 16+",
+                                  "sortOrder": 1,
+                                  "externalJobRef": "internal-job-ref-999",
+                                  "shifts": [
+                                    {
+                                      "externalRefId": "%s",
+                                      "optionType": "SHIFT_POSITION",
+                                      "label": "Morning Shift",
+                                      "maxCapacity": 10,
+                                      "sortOrder": 1,
+                                      "metadataJson": {
+                                        "startTime": "08:00",
+                                        "endTime": "12:00",
+                                        "feeCents": 1500
+                                      }
+                                    }
+                                  ]
+                                }
+                              ],
+                              "publish": true
+                            }
+                            """.formatted(secretShiftUuid)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.jobs", hasSize(1)))
+                .andExpect(jsonPath("$.jobs[0].title").value("Gate Hospitality"))
+                .andExpect(jsonPath("$.jobs[0].shifts[0].shiftName").value("Morning Shift"));
+
+        // Public GET must expose display fields and omit all internal IDs/externalRefIds
+        MvcResult publicRes = mockMvc.perform(get("/api/registration/forms/job-grouped-event"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.jobs", hasSize(1)))
+                .andExpect(jsonPath("$.jobs[0].id").doesNotExist())
+                .andExpect(jsonPath("$.jobs[0].externalJobRef").doesNotExist())
+                .andExpect(jsonPath("$.jobs[0].title").value("Gate Hospitality"))
+                .andExpect(jsonPath("$.jobs[0].description").value("Greet guests at the main gate"))
+                .andExpect(jsonPath("$.jobs[0].location").value("North Gate"))
+                .andExpect(jsonPath("$.jobs[0].requirements").value("Must be 16+"))
+                .andExpect(jsonPath("$.jobs[0].shifts[0].externalRefId").doesNotExist())
+                .andExpect(jsonPath("$.jobs[0].shifts[0].jobTitle").value("Gate Hospitality"))
+                .andExpect(jsonPath("$.jobs[0].shifts[0].shiftName").value("Morning Shift"))
+                .andExpect(jsonPath("$.jobs[0].shifts[0].startTime").value("08:00"))
+                .andExpect(jsonPath("$.jobs[0].shifts[0].endTime").value("12:00"))
+                .andExpect(jsonPath("$.jobs[0].shifts[0].feeCents").value(1500))
+                .andExpect(jsonPath("$.jobs[0].shifts[0].spotsRemaining").value(10))
+                .andExpect(jsonPath("$.options[0].externalRefId").doesNotExist())
+                .andReturn();
+
+        String optionId = objectMapper.readTree(publicRes.getResponse().getContentAsString())
+                .get("jobs").get(0).get("shifts").get(0).get("id").asText();
+
+        // Submit and verify selection response also omits externalRefId
+        String submitPayload = """
+            {
+              "participantProfile": {},
+              "answers": {},
+              "selectedOptionIds": ["%s"],
+              "signedAgreements": [
+                {
+                  "templateVersionId": "%s",
+                  "participantId": "maya@example.com",
+                  "esignConsentAccepted": true,
+                  "signerName": "Maya Lin",
+                  "signatureData": "Maya Lin"
+                }
+              ]
+            }
+            """.formatted(optionId, waiverTemplate.getId());
+
+        mockMvc.perform(post("/api/registration/forms/job-grouped-event/submit")
+                        .header("Authorization", userAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitPayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("SUBMITTED"))
+                .andExpect(jsonPath("$.selections[0].externalRefId").doesNotExist())
+                .andExpect(jsonPath("$.selections[0].label").value("Morning Shift"))
+                .andExpect(jsonPath("$.signedAgreements[0].participantName").value("Maya Lin"))
+                .andExpect(jsonPath("$.signedAgreements[0].isMinor").value(false));
+    }
+
+    @Test
+    void submitWithEmptyParticipantProfileAndIsMinorDeclaredResolvesMinor() throws Exception {
+        String adminToken = buildJwt("admin@example.com", "ROLE_ADMIN", orgId);
+
+        String createRes = mockMvc.perform(post("/api/registration/admin/forms")
+                        .header("Authorization", adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "title": "Zero Default Fields Form",
+                              "slug": "zero-default-fields",
+                              "externalEventId": "event-zero-1",
+                              "formMode": "GENERAL_EVENT"
+                            }
+                            """))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+
+        String formId = objectMapper.readTree(createRes).get("id").asText();
+
+        mockMvc.perform(put("/api/registration/admin/forms/" + formId)
+                        .header("Authorization", adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "title": "Zero Default Fields Form",
+                              "schemaJson": {"fields": []},
+                              "options": [
+                                {"optionType": "GENERAL", "label": "General Admission", "maxCapacity": 20}
+                              ],
+                              "publish": true
+                            }
+                            """))
+                .andExpect(status().isOk());
+
+        // Missing guardian fields when isMinorDeclared = true -> 400 Bad Request
+        String invalidMinorPayload = """
+            {
+              "participantProfile": {},
+              "answers": {},
+              "signedAgreements": [
+                {
+                  "templateVersionId": "%s",
+                  "participantId": "minor-declared-1",
+                  "isMinorDeclared": true,
+                  "esignConsentAccepted": true,
+                  "signerName": "Guardian Name",
+                  "signatureData": "Guardian Name"
+                }
+              ]
+            }
+            """.formatted(waiverTemplate.getId());
+
+        mockMvc.perform(post("/api/registration/forms/zero-default-fields/submit")
+                        .header("Authorization", userAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(invalidMinorPayload))
+                .andExpect(status().isBadRequest());
+
+        // Valid guardian fields with isMinorDeclared = true and empty participantProfile -> 201 Created
+        String validMinorPayload = """
+            {
+              "participantProfile": {},
+              "answers": {},
+              "signedAgreements": [
+                {
+                  "templateVersionId": "%s",
+                  "participantId": "minor-declared-1",
+                  "isMinorDeclared": true,
+                  "esignConsentAccepted": true,
+                  "signerName": "Guardian Name",
+                  "signerRelationship": "Parent",
+                  "guardianAuthorityAttested": true,
+                  "signatureData": "Guardian Name"
+                }
+              ]
+            }
+            """.formatted(waiverTemplate.getId());
+
+        mockMvc.perform(post("/api/registration/forms/zero-default-fields/submit")
+                        .header("Authorization", userAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validMinorPayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("SUBMITTED"))
+                .andExpect(jsonPath("$.signedAgreements[0].isMinor").value(true))
+                .andExpect(jsonPath("$.signedAgreements[0].participantName").value("Guardian Name"));
+    }
+
+    @Test
+    void updateFormAcceptsJobTitleAndJobDescriptionAlias() throws Exception {
+        UUID orgId = UUID.randomUUID();
+        String adminToken = buildJwt("admin-jobtitle@test.com", "ADMIN", orgId);
+
+        String createRes = mockMvc.perform(post("/api/registration/admin/forms")
+                        .header("Authorization", adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                           {
+                             "title": "Alias Test Event",
+                             "slug": "alias-test-event",
+                             "externalEventId": "event-alias-1",
+                             "formMode": "SHIFTS_AND_ROLES"
+                           }
+                           """))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+
+        String formId = objectMapper.readTree(createRes).get("id").asText();
+
+        // Send payload using "jobTitle" and "jobDescription" (without "title")
+        mockMvc.perform(put("/api/registration/admin/forms/" + formId)
+                        .header("Authorization", adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "title": "2026 Volunteer Sign-up",
+                              "formMode": "SHIFTS_AND_ROLES",
+                              "jobs": [
+                                {
+                                  "jobTitle": "Seller",
+                                  "jobDescription": "Sales crew booth",
+                                  "shifts": [
+                                    {
+                                      "optionType": "SHIFT",
+                                      "shiftName": "1",
+                                      "feeCents": 0
+                                    }
+                                  ]
+                                }
+                              ],
+                              "publish": false
+                            }
+                            """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.jobs", hasSize(1)))
+                .andExpect(jsonPath("$.jobs[0].title").value("Seller"))
+                .andExpect(jsonPath("$.jobs[0].jobTitle").value("Seller"))
+                .andExpect(jsonPath("$.jobs[0].description").value("Sales crew booth"))
+                .andExpect(jsonPath("$.jobs[0].jobDescription").value("Sales crew booth"))
+                .andExpect(jsonPath("$.jobs[0].shifts[0].shiftName").value("1"));
+    }
+
+    @Test
+    void formDetailsHtmlIsSanitizedPersistedAndReturnedOnAdminAndPublicEndpoints() throws Exception {
+        UUID testOrgId = UUID.randomUUID();
+        String testAdminToken = buildJwt("admin-details@test.com", "ADMIN", testOrgId);
+
+        String createRes = mockMvc.perform(post("/api/registration/admin/forms")
+                        .header("Authorization", testAdminToken)
+                        .header("X-Org-Id", testOrgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                           {
+                             "title": "Details HTML Event",
+                             "slug": "details-html-event",
+                             "externalEventId": "event-details-1",
+                             "formMode": "SHIFTS_AND_ROLES",
+                             "detailsHtml": "<h2>Welcome</h2><p>Read <a href=\\"https://example.org\\" target=\\"_blank\\">guide</a>.</p><script>alert('xss')</script>"
+                           }
+                           """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.detailsHtml", containsString("<h2>Welcome</h2>")))
+                .andExpect(jsonPath("$.detailsHtml", containsString("rel=\"noopener noreferrer\"")))
+                .andExpect(jsonPath("$.detailsHtml", not(containsString("<script>"))))
+                .andReturn().getResponse().getContentAsString();
+
+        String formId = objectMapper.readTree(createRes).get("id").asText();
+
+        mockMvc.perform(put("/api/registration/admin/forms/" + formId)
+                        .header("Authorization", testAdminToken)
+                        .header("X-Org-Id", testOrgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "title": "Details HTML Event",
+                              "detailsHtml": "<p>Updated <img src=\\"https://example.org/pic.png\\" alt=\\"Pic\\" onerror=\\"alert(1)\\"></p><script>evil()</script>",
+                              "schemaJson": { "fields": [] },
+                              "logicRulesJson": [],
+                              "configJson": {},
+                              "cutoffWindowsJson": [],
+                              "publish": true
+                            }
+                            """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.detailsHtml", containsString("<img src=\"https://example.org/pic.png\" alt=\"Pic\">")))
+                .andExpect(jsonPath("$.detailsHtml", not(containsString("onerror"))))
+                .andExpect(jsonPath("$.detailsHtml", not(containsString("<script>"))));
+
+        mockMvc.perform(get("/api/registration/forms/details-html-event"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.detailsHtml", containsString("<img src=\"https://example.org/pic.png\" alt=\"Pic\">")))
+                .andExpect(jsonPath("$.detailsHtml", not(containsString("<script>"))));
     }
 
     private String buildJwt(String username, String roles, UUID orgId) {

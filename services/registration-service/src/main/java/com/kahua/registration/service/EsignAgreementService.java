@@ -115,6 +115,8 @@ public class EsignAgreementService {
                 LocalDate dob = LocalDate.parse(req.getParticipantDob().trim());
                 LocalDate cutoff = conditionalLogicEvaluator.resolveCutoffDate(configJson, eventTimezone);
                 recordIsMinor = ChronoUnit.YEARS.between(dob, cutoff) < 18;
+            } else if (req.getIsMinorDeclared() != null) {
+                recordIsMinor = req.getIsMinorDeclared();
             }
 
             if (recordIsMinor) {
@@ -128,10 +130,12 @@ public class EsignAgreementService {
                 }
             }
 
+            String participantName = resolveParticipantName(req, submission);
+
             SignedAgreement entity = SignedAgreement.builder()
                     .submission(submission)
                     .participantId(req.getParticipantId())
-                    .participantName(req.getParticipantName())
+                    .participantName(participantName)
                     .isMinor(recordIsMinor)
                     .esignConsentAccepted(true)
                     .minorAssentName(req.getMinorAssentName())
@@ -152,6 +156,19 @@ public class EsignAgreementService {
         return saved;
     }
 
+    private String resolveParticipantName(SignedAgreementRequestDto req, RegistrationSubmission submission) {
+        if (req.getParticipantName() != null && !req.getParticipantName().isBlank()) {
+            return req.getParticipantName().trim();
+        }
+        if (req.getSignerName() != null && !req.getSignerName().isBlank()) {
+            return req.getSignerName().trim();
+        }
+        if (submission != null && submission.getAccountUserId() != null && !submission.getAccountUserId().isBlank()) {
+            return submission.getAccountUserId().trim();
+        }
+        return "Participant";
+    }
+
     private boolean resolveIsMinor(JsonNode participantProfile, JsonNode configJson, String eventTimezone,
                                    List<SignedAgreementRequestDto> requests) {
         String dobStr = participantProfile != null ? participantProfile.path("dob").asText("") : "";
@@ -163,6 +180,12 @@ public class EsignAgreementService {
                     .orElse("");
         }
         if (dobStr.isBlank()) {
+            if (requests != null) {
+                return requests.stream()
+                        .map(SignedAgreementRequestDto::getIsMinorDeclared)
+                        .filter(Objects::nonNull)
+                        .anyMatch(Boolean.TRUE::equals);
+            }
             return false;
         }
         LocalDate dob = LocalDate.parse(dobStr.trim());

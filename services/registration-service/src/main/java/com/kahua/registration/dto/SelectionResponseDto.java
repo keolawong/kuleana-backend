@@ -15,7 +15,6 @@ import java.util.UUID;
 public class SelectionResponseDto {
     private UUID id;
     private UUID optionId;
-    private String externalRefId;
     private String optionType;
     private String label;
     private SelectionStatus status;

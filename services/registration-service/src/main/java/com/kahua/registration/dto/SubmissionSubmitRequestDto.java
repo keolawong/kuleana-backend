@@ -24,6 +24,7 @@ public class SubmissionSubmitRequestDto {
     private JsonNode answers;
     private List<UUID> selectedOptionIds;
     private String expectedWindowId;
+    private String linkCode;
     private Boolean waitlistOnFull;
 
     @Valid

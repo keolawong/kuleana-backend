@@ -1,6 +1,7 @@
 package com.kahua.registration.entity;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -57,6 +58,13 @@ public class RegistrationSubmission {
     @Column(name = "fee_snapshot_json", nullable = false)
     private JsonNode feeSnapshotJson;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "active_roles_json", nullable = false)
+    private JsonNode activeRolesJson;
+
+    @Column(name = "applied_link_code", length = 64)
+    private String appliedLinkCode;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "payment_status", nullable = false, length = 32)
     @Builder.Default
@@ -95,6 +103,7 @@ public class RegistrationSubmission {
         if (paymentStatus == null) paymentStatus = PaymentStatus.NOT_REQUIRED;
         if (syncStatus == null) syncStatus = SyncStatus.PENDING;
         if (status == null) status = SubmissionStatus.DRAFT;
+        if (activeRolesJson == null) activeRolesJson = JsonNodeFactory.instance.arrayNode();
     }
 
     @PreUpdate

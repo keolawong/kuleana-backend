@@ -33,6 +33,8 @@ public class AdminSubmissionResponseDto {
     private SyncStatus syncStatus;
     private SubmissionStatus status;
     private String confirmationCode;
+    private List<String> activeRoles;
+    private String appliedLinkCode;
     private List<SelectionResponseDto> selections;
     private List<SignedAgreementResponseDto> signedAgreements;
     private OffsetDateTime createdAtUtc;

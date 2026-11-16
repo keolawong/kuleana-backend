@@ -13,7 +13,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -23,18 +26,51 @@ public class RegistrationFormService {
 
     private final RegistrationFormRepository formRepository;
     private final RegistrationFormVersionRepository versionRepository;
+    private final RegistrationJobRepository jobRepository;
     private final RegistrationOptionRepository optionRepository;
     private final AgreementTemplateRepository agreementTemplateRepository;
     private final FormAccountQuotaRepository quotaRepository;
     private final ConditionalLogicEvaluator conditionalLogicEvaluator;
     private final CutoffWindowEvaluator cutoffWindowEvaluator;
     private final EsignAgreementService esignAgreementService;
+    private final RegistrationRoleService registrationRoleService;
     private final ObjectMapper objectMapper;
 
     @Transactional(readOnly = true)
     public PublicFormResponseDto getPublicFormBySlug(String slug, boolean isAdminPreview) {
-        RegistrationForm form = formRepository.findBySlugAndIsActiveTrue(slug)
+        return getPublicFormBySlug(slug, isAdminPreview, null, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public PublicFormResponseDto getPublicFormBySlug(
+            String slug,
+            boolean isAdminPreview,
+            String currentUserId,
+            String linkCode,
+            List<String> previewRoles) {
+        RegistrationForm form = (isAdminPreview ? formRepository.findBySlug(slug) : formRepository.findBySlugAndIsActiveTrue(slug))
                 .orElseThrow(() -> new EntityNotFoundException("Registration form not found: " + slug));
+
+        List<RegistrationRoleDto> availableRoles = isAdminPreview
+                ? registrationRoleService.listRolesForForm(form.getOrgId(), form.getId())
+                : null;
+
+        List<String> filterRoles = null;
+        String appliedLinkCode = null;
+        if (isAdminPreview) {
+            if (previewRoles != null && !previewRoles.isEmpty()
+                    && previewRoles.stream().noneMatch(r -> "ALL".equalsIgnoreCase(r.trim()))) {
+                filterRoles = previewRoles.stream()
+                        .map(String::trim)
+                        .filter(s -> !s.isEmpty())
+                        .toList();
+            }
+        } else {
+            RegistrationRoleService.ResolvedRolesResult resolved =
+                    registrationRoleService.resolveActiveRoles(form, currentUserId, linkCode);
+            filterRoles = resolved.activeRoles();
+            appliedLinkCode = resolved.appliedLinkCode();
+        }
 
         boolean live = cutoffWindowEvaluator.isFormLive(form);
         if (!live && !isAdminPreview) {
@@ -44,36 +80,91 @@ public class RegistrationFormService {
                     .slug(form.getSlug())
                     .title(form.getTitle())
                     .description(form.getDescription())
+                    .detailsHtml(form.getDetailsHtml())
                     .formMode(form.getFormMode())
+                    .externalEventId(form.getExternalEventId())
                     .eventTimezone(form.getEventTimezone())
                     .goLiveAtUtc(form.getGoLiveAtUtc())
+                    .isActive(form.getIsActive())
                     .live(false)
+                    .previewAllowed(false)
                     .build();
         }
 
-        RegistrationFormVersion latest = versionRepository.findTopByFormIdOrderByVersionDesc(form.getId())
-                .orElseThrow(() -> new EntityNotFoundException("No published version for form: " + slug));
+        RegistrationFormVersion versionToLoad = null;
+        if (isAdminPreview) {
+            // For admin preview, load draft version (version 0) if it exists, otherwise latest published version
+            versionToLoad = versionRepository.findByFormIdAndVersion(form.getId(), 0)
+                    .orElseGet(() -> versionRepository.findTopByFormIdOrderByVersionDesc(form.getId()).orElse(null));
+        } else {
+            // For public registration, only published versions (> 0) are accessible
+            versionToLoad = versionRepository.findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(form.getId(), 0)
+                    .orElse(null);
+        }
 
-        CutoffWindowResultDto activeWindow = cutoffWindowEvaluator.resolveActiveWindow(latest.getCutoffWindowsJson());
-        List<RegistrationOption> allOptions = optionRepository.findByFormVersionId(latest.getId());
-        Set<String> allowedIds = activeWindow != null && activeWindow.getAvailableOptionIds() != null
+        if (versionToLoad == null) {
+            if (!isAdminPreview) {
+                return PublicFormResponseDto.builder()
+                        .id(form.getId())
+                        .orgId(form.getOrgId())
+                        .slug(form.getSlug())
+                        .title(form.getTitle())
+                        .description(form.getDescription())
+                        .detailsHtml(form.getDetailsHtml())
+                        .formMode(form.getFormMode())
+                        .externalEventId(form.getExternalEventId())
+                        .eventTimezone(form.getEventTimezone())
+                        .goLiveAtUtc(form.getGoLiveAtUtc())
+                        .isActive(form.getIsActive())
+                        .live(false)
+                        .previewAllowed(false)
+                        .build();
+            }
+
+            // In admin preview mode with no version saved yet, return empty schema so admin can preview without error
+            return PublicFormResponseDto.builder()
+                    .id(form.getId())
+                    .orgId(form.getOrgId())
+                    .slug(form.getSlug())
+                    .title(form.getTitle())
+                    .description(form.getDescription())
+                    .detailsHtml(form.getDetailsHtml())
+                    .formMode(form.getFormMode())
+                    .externalEventId(form.getExternalEventId())
+                    .eventTimezone(form.getEventTimezone())
+                    .goLiveAtUtc(form.getGoLiveAtUtc())
+                    .isActive(form.getIsActive())
+                    .live(live)
+                    .previewAllowed(true)
+                    .activeVersion(0)
+                    .schemaJson(objectMapper.createObjectNode().set("fields", objectMapper.createArrayNode()))
+                    .logicRulesJson(objectMapper.createArrayNode())
+                    .configJson(objectMapper.createObjectNode())
+                    .cutoffWindowsJson(objectMapper.createArrayNode())
+                    .jobs(List.of())
+                    .options(List.of())
+                    .agreements(List.of())
+                    .build();
+        }
+
+        CutoffWindowResultDto activeWindow = cutoffWindowEvaluator.resolveActiveWindow(versionToLoad.getCutoffWindowsJson());
+        List<RegistrationJob> allJobs = jobRepository.findByFormVersionIdOrderBySortOrderAsc(versionToLoad.getId());
+        List<RegistrationOption> allOptions = optionRepository.findByFormVersionIdOrderBySortOrderAsc(versionToLoad.getId());
+        Set<String> allowedIds = !isAdminPreview && activeWindow != null && activeWindow.getAvailableOptionIds() != null
                 ? Set.copyOf(activeWindow.getAvailableOptionIds())
                 : null;
+        final List<String> effectiveFilterRoles = filterRoles;
 
-        List<PublicOptionDto> optionDtos = allOptions.stream()
+        List<RegistrationOption> visibleOptions = allOptions.stream()
                 .filter(opt -> allowedIds == null || allowedIds.contains(opt.getId().toString())
                         || (opt.getExternalRefId() != null && allowedIds.contains(opt.getExternalRefId())))
-                .map(opt -> PublicOptionDto.builder()
-                        .id(opt.getId())
-                        .externalRefId(opt.getExternalRefId())
-                        .optionType(opt.getOptionType())
-                        .label(opt.getLabel())
-                        .metadataJson(opt.getMetadataJson())
-                        .maxCapacity(opt.getMaxCapacity())
-                        .reservedCount(opt.getReservedCount())
-                        .spotsRemaining(opt.getMaxCapacity() != null ? Math.max(0, opt.getMaxCapacity() - opt.getReservedCount()) : null)
-                        .build())
+                .filter(opt -> effectiveFilterRoles == null || registrationRoleService.isOptionVisibleToRoles(opt, effectiveFilterRoles))
                 .toList();
+
+        List<PublicOptionDto> optionDtos = visibleOptions.stream()
+                .map(this::toPublicOptionDto)
+                .toList();
+        List<PublicJobDto> jobDtos = buildPublicJobs(allJobs, visibleOptions, isAdminPreview);
 
         List<AgreementTemplateDto> agreements = agreementTemplateRepository
                 .findByOrgIdAndIsActiveTrueOrderByTemplateKeyAscVersionDesc(form.getOrgId())
@@ -93,9 +184,14 @@ public class RegistrationFormService {
                         .build())
                 .toList();
 
-        JsonNode sanitizedSchema = isAdminPreview
-                ? latest.getSchemaJson()
-                : conditionalLogicEvaluator.stripAdminOnlyFieldsFromSchema(latest.getSchemaJson());
+        JsonNode sanitizedSchema = conditionalLogicEvaluator.stripHiddenFieldsFromSchema(
+                versionToLoad.getSchemaJson(), versionToLoad.getLogicRulesJson(), filterRoles, isAdminPreview);
+
+        Integer publishedVersion = versionRepository.findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(form.getId(), 0)
+                .map(RegistrationFormVersion::getVersion)
+                .orElse(null);
+
+        Integer activeVersion = publishedVersion != null ? publishedVersion : (isAdminPreview ? 0 : null);
 
         return PublicFormResponseDto.builder()
                 .id(form.getId())
@@ -103,19 +199,55 @@ public class RegistrationFormService {
                 .slug(form.getSlug())
                 .title(form.getTitle())
                 .description(form.getDescription())
+                .detailsHtml(form.getDetailsHtml())
                 .formMode(form.getFormMode())
+                .externalEventId(form.getExternalEventId())
                 .eventTimezone(form.getEventTimezone())
                 .goLiveAtUtc(form.getGoLiveAtUtc())
+                .isActive(form.getIsActive())
                 .live(live)
-                .activeVersionId(latest.getId())
-                .activeVersion(latest.getVersion())
+                .previewAllowed(isAdminPreview)
+                .activeVersionId(versionToLoad.getId())
+                .activeVersion(activeVersion)
+                .publishedVersion(publishedVersion)
                 .schemaJson(sanitizedSchema)
-                .logicRulesJson(latest.getLogicRulesJson())
-                .configJson(latest.getConfigJson())
+                .logicRulesJson(versionToLoad.getLogicRulesJson())
+                .configJson(versionToLoad.getConfigJson())
+                .cutoffWindowsJson(versionToLoad.getCutoffWindowsJson())
                 .activeWindow(activeWindow)
+                .jobs(jobDtos)
                 .options(optionDtos)
                 .agreements(agreements)
+                .activeRoles(filterRoles)
+                .appliedLinkCode(appliedLinkCode)
+                .availableRoles(availableRoles)
                 .build();
+    }
+
+    @Transactional
+    public RegistrationForm updateForm(UUID orgId, UUID formId, AdminFormUpdateRequestDto req) {
+        RegistrationForm form = formRepository.findById(formId)
+                .orElseThrow(() -> new EntityNotFoundException("Form not found: " + formId));
+        if (!form.getOrgId().equals(orgId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Form belongs to another organization");
+        }
+
+        form.setTitle(req.getTitle().trim());
+        form.setDescription(req.getDescription());
+        form.setDetailsHtml(HtmlSanitizer.sanitize(req.getDetailsHtml()));
+        if (req.getFormMode() != null) {
+            form.setFormMode(req.getFormMode());
+        }
+        form.setExternalEventId(req.getExternalEventId().trim());
+        if (req.getEventTimezone() != null && !req.getEventTimezone().isBlank()) {
+            form.setEventTimezone(req.getEventTimezone().trim());
+        }
+        form.setGoLiveAtUtc(req.getGoLiveAtUtc());
+        if (req.getIsActive() != null) {
+            form.setIsActive(req.getIsActive());
+        }
+
+        return formRepository.save(form);
     }
 
     @Transactional
@@ -128,13 +260,27 @@ public class RegistrationFormService {
                 .slug(req.getSlug().trim())
                 .title(req.getTitle().trim())
                 .description(req.getDescription())
+                .detailsHtml(HtmlSanitizer.sanitize(req.getDetailsHtml()))
                 .formMode(req.getFormMode())
-                .externalEventId(req.getExternalEventId())
+                .externalEventId(req.getExternalEventId().trim())
                 .eventTimezone(req.getEventTimezone() != null && !req.getEventTimezone().isBlank() ? req.getEventTimezone() : "America/Denver")
                 .goLiveAtUtc(req.getGoLiveAtUtc())
                 .isActive(req.getIsActive() != null ? req.getIsActive() : true)
                 .build();
-        return formRepository.save(form);
+        RegistrationForm saved = formRepository.save(form);
+
+        // Pre-initialize draft version 0
+        RegistrationFormVersion draft = RegistrationFormVersion.builder()
+                .form(saved)
+                .version(0)
+                .schemaJson(objectMapper.createObjectNode().set("fields", objectMapper.createArrayNode()))
+                .logicRulesJson(objectMapper.createArrayNode())
+                .configJson(objectMapper.createObjectNode())
+                .cutoffWindowsJson(objectMapper.createArrayNode())
+                .build();
+        versionRepository.save(draft);
+
+        return saved;
     }
 
     @Transactional
@@ -145,9 +291,11 @@ public class RegistrationFormService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Form belongs to another organization");
         }
 
-        int nextVersion = versionRepository.findTopByFormIdOrderByVersionDesc(formId)
+        int nextVersion = versionRepository.findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(formId, 0)
                 .map(v -> v.getVersion() + 1)
                 .orElse(1);
+
+        conditionalLogicEvaluator.validateRoleVisibilityGuardrails(req.getSchemaJson(), req.getLogicRulesJson());
 
         RegistrationFormVersion version = RegistrationFormVersion.builder()
                 .form(form)
@@ -159,29 +307,335 @@ public class RegistrationFormService {
                 .build();
 
         RegistrationFormVersion savedVersion = versionRepository.save(version);
+        saveJobsAndOptionsForVersion(savedVersion, req.getJobs(), req.getOptions());
 
-        if (req.getOptions() != null) {
-            List<RegistrationOption> options = new ArrayList<>();
-            for (AdminOptionCreateRequestDto optDto : req.getOptions()) {
-                options.add(RegistrationOption.builder()
-                        .formVersion(savedVersion)
-                        .externalRefId(optDto.getExternalRefId())
-                        .optionType(optDto.getOptionType())
-                        .label(optDto.getLabel())
-                        .metadataJson(optDto.getMetadataJson() != null ? optDto.getMetadataJson() : objectMapper.createObjectNode())
-                        .maxCapacity(optDto.getMaxCapacity())
-                        .reservedCount(0)
-                        .build());
-            }
-            optionRepository.saveAll(options);
+        // Sync draft (version 0) to match published version
+        RegistrationFormVersion draft = versionRepository.findByFormIdAndVersion(formId, 0).orElse(null);
+        if (draft == null) {
+            draft = RegistrationFormVersion.builder().form(form).version(0).build();
         }
+        draft.setSchemaJson(savedVersion.getSchemaJson());
+        draft.setLogicRulesJson(savedVersion.getLogicRulesJson());
+        draft.setConfigJson(savedVersion.getConfigJson());
+        draft.setCutoffWindowsJson(savedVersion.getCutoffWindowsJson());
+        RegistrationFormVersion savedDraft = versionRepository.save(draft);
+        optionRepository.deleteByFormVersionId(savedDraft.getId());
+        jobRepository.deleteByFormVersionId(savedDraft.getId());
+        saveJobsAndOptionsForVersion(savedDraft, req.getJobs(), req.getOptions());
 
         return savedVersion;
+    }
+
+    @Transactional
+    public PublicFormResponseDto saveForm(UUID orgId, UUID formId, AdminFormSaveRequestDto req) {
+        RegistrationForm form = formRepository.findById(formId)
+                .orElseThrow(() -> new EntityNotFoundException("Form not found: " + formId));
+        if (!form.getOrgId().equals(orgId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Form belongs to another organization");
+        }
+
+        if (req.getTitle() != null && !req.getTitle().isBlank()) {
+            form.setTitle(req.getTitle().trim());
+        }
+        if (req.getDescription() != null) {
+            form.setDescription(req.getDescription());
+        }
+        if (req.getDetailsHtml() != null) {
+            form.setDetailsHtml(HtmlSanitizer.sanitize(req.getDetailsHtml()));
+        }
+        if (req.getFormMode() != null) {
+            form.setFormMode(req.getFormMode());
+        }
+        if (req.getExternalEventId() != null && !req.getExternalEventId().isBlank()) {
+            form.setExternalEventId(req.getExternalEventId().trim());
+        }
+        if (req.getEventTimezone() != null && !req.getEventTimezone().isBlank()) {
+            form.setEventTimezone(req.getEventTimezone().trim());
+        }
+        if (req.getGoLiveAtUtc() != null) {
+            form.setGoLiveAtUtc(req.getGoLiveAtUtc());
+        }
+        if (req.getIsActive() != null) {
+            form.setIsActive(req.getIsActive());
+        }
+        formRepository.save(form);
+
+        boolean hasContent = req.getSchemaJson() != null || req.getLogicRulesJson() != null
+                || req.getConfigJson() != null || req.getCutoffWindowsJson() != null
+                || req.getJobs() != null || req.getOptions() != null;
+
+        if (hasContent) {
+            conditionalLogicEvaluator.validateRoleVisibilityGuardrails(req.getSchemaJson(), req.getLogicRulesJson());
+            if (Boolean.TRUE.equals(req.getPublish())) {
+                // Publish new official version
+                int nextVersion = versionRepository.findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(formId, 0)
+                        .map(v -> v.getVersion() + 1)
+                        .orElse(1);
+
+                RegistrationFormVersion version = RegistrationFormVersion.builder()
+                        .form(form)
+                        .version(nextVersion)
+                        .schemaJson(req.getSchemaJson() != null ? req.getSchemaJson() : objectMapper.createObjectNode())
+                        .logicRulesJson(req.getLogicRulesJson() != null ? req.getLogicRulesJson() : objectMapper.createArrayNode())
+                        .configJson(req.getConfigJson() != null ? req.getConfigJson() : objectMapper.createObjectNode())
+                        .cutoffWindowsJson(req.getCutoffWindowsJson() != null ? req.getCutoffWindowsJson() : objectMapper.createArrayNode())
+                        .build();
+                RegistrationFormVersion savedVersion = versionRepository.save(version);
+                saveJobsAndOptionsForVersion(savedVersion, req.getJobs(), req.getOptions());
+
+                // Also update draft (version 0) to match the published version
+                RegistrationFormVersion draft = versionRepository.findByFormIdAndVersion(formId, 0).orElse(null);
+                if (draft == null) {
+                    draft = RegistrationFormVersion.builder().form(form).version(0).build();
+                }
+                draft.setSchemaJson(savedVersion.getSchemaJson());
+                draft.setLogicRulesJson(savedVersion.getLogicRulesJson());
+                draft.setConfigJson(savedVersion.getConfigJson());
+                draft.setCutoffWindowsJson(savedVersion.getCutoffWindowsJson());
+                RegistrationFormVersion savedDraft = versionRepository.save(draft);
+                optionRepository.deleteByFormVersionId(savedDraft.getId());
+                jobRepository.deleteByFormVersionId(savedDraft.getId());
+                saveJobsAndOptionsForVersion(savedDraft, req.getJobs(), req.getOptions());
+            } else {
+                // Save working draft (version 0) without publishing
+                RegistrationFormVersion draft = versionRepository.findByFormIdAndVersion(formId, 0).orElse(null);
+                if (draft == null) {
+                    draft = RegistrationFormVersion.builder()
+                            .form(form)
+                            .version(0)
+                            .schemaJson(req.getSchemaJson() != null ? req.getSchemaJson() : objectMapper.createObjectNode())
+                            .logicRulesJson(req.getLogicRulesJson() != null ? req.getLogicRulesJson() : objectMapper.createArrayNode())
+                            .configJson(req.getConfigJson() != null ? req.getConfigJson() : objectMapper.createObjectNode())
+                            .cutoffWindowsJson(req.getCutoffWindowsJson() != null ? req.getCutoffWindowsJson() : objectMapper.createArrayNode())
+                            .build();
+                } else {
+                    if (req.getSchemaJson() != null) draft.setSchemaJson(req.getSchemaJson());
+                    if (req.getLogicRulesJson() != null) draft.setLogicRulesJson(req.getLogicRulesJson());
+                    if (req.getConfigJson() != null) draft.setConfigJson(req.getConfigJson());
+                    if (req.getCutoffWindowsJson() != null) draft.setCutoffWindowsJson(req.getCutoffWindowsJson());
+                }
+                RegistrationFormVersion savedDraft = versionRepository.save(draft);
+
+                if (req.getJobs() != null || req.getOptions() != null) {
+                    optionRepository.deleteByFormVersionId(savedDraft.getId());
+                    jobRepository.deleteByFormVersionId(savedDraft.getId());
+                    saveJobsAndOptionsForVersion(savedDraft, req.getJobs(), req.getOptions());
+                }
+            }
+        }
+
+        return getAdminFormDetail(orgId, formId);
+    }
+
+    private void saveJobsAndOptionsForVersion(
+            RegistrationFormVersion version,
+            List<AdminJobCreateRequestDto> jobDtos,
+            List<AdminOptionCreateRequestDto> optionDtos) {
+        Map<UUID, RegistrationJob> jobByInputId = new HashMap<>();
+        List<RegistrationOption> optionsToSave = new ArrayList<>();
+
+        if (jobDtos != null && !jobDtos.isEmpty()) {
+            for (int i = 0; i < jobDtos.size(); i++) {
+                AdminJobCreateRequestDto jobDto = jobDtos.get(i);
+                RegistrationJob savedJob = jobRepository.save(RegistrationJob.builder()
+                        .formVersion(version)
+                        .title(jobDto.getTitle().trim())
+                        .description(jobDto.getDescription())
+                        .location(jobDto.getLocation())
+                        .requirements(jobDto.getRequirements())
+                        .sortOrder(jobDto.getSortOrder() != null ? jobDto.getSortOrder() : i)
+                        .externalJobRef(jobDto.getExternalJobRef())
+                        .build());
+                if (jobDto.getId() != null) {
+                    jobByInputId.put(jobDto.getId(), savedJob);
+                }
+                if (jobDto.getShifts() != null && !jobDto.getShifts().isEmpty()) {
+                    for (int j = 0; j < jobDto.getShifts().size(); j++) {
+                        optionsToSave.add(buildOptionEntity(version, savedJob, jobDto.getShifts().get(j), j));
+                    }
+                }
+            }
+        }
+
+        if (optionDtos != null && !optionDtos.isEmpty()) {
+            for (int i = 0; i < optionDtos.size(); i++) {
+                AdminOptionCreateRequestDto optDto = optionDtos.get(i);
+                RegistrationJob linkedJob = optDto.getJobId() != null ? jobByInputId.get(optDto.getJobId()) : null;
+                optionsToSave.add(buildOptionEntity(version, linkedJob, optDto, i));
+            }
+        }
+
+        if (!optionsToSave.isEmpty()) {
+            optionRepository.saveAll(optionsToSave);
+        }
+    }
+
+    private RegistrationOption buildOptionEntity(
+            RegistrationFormVersion version,
+            RegistrationJob job,
+            AdminOptionCreateRequestDto optDto,
+            int defaultSortOrder) {
+        return RegistrationOption.builder()
+                .formVersion(version)
+                .job(job)
+                .externalRefId(optDto.getExternalRefId())
+                .optionType(optDto.getOptionType())
+                .label(optDto.getLabel())
+                .metadataJson(optDto.getMetadataJson() != null ? optDto.getMetadataJson() : objectMapper.createObjectNode())
+                .visibleToRolesJson(optDto.getVisibleToRoles() != null
+                        ? objectMapper.valueToTree(optDto.getVisibleToRoles())
+                        : objectMapper.createArrayNode())
+                .maxCapacity(optDto.getMaxCapacity())
+                .reservedCount(0)
+                .sortOrder(optDto.getSortOrder() != null ? optDto.getSortOrder() : defaultSortOrder)
+                .build();
+    }
+
+    private List<PublicJobDto> buildPublicJobs(
+            List<RegistrationJob> jobs,
+            List<RegistrationOption> visibleOptions,
+            boolean includeEmptyJobs) {
+        if (jobs == null || jobs.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, List<PublicOptionDto>> shiftsByJobId = new LinkedHashMap<>();
+        for (RegistrationOption opt : visibleOptions) {
+            if (opt.getJob() != null) {
+                shiftsByJobId
+                        .computeIfAbsent(opt.getJob().getId(), k -> new ArrayList<>())
+                        .add(toPublicOptionDto(opt));
+            }
+        }
+        List<PublicJobDto> result = new ArrayList<>();
+        for (RegistrationJob job : jobs) {
+            List<PublicOptionDto> shifts = shiftsByJobId.getOrDefault(job.getId(), List.of());
+            if (!includeEmptyJobs && shifts.isEmpty()) {
+                continue;
+            }
+            result.add(PublicJobDto.builder()
+                    .title(job.getTitle())
+                    .description(job.getDescription())
+                    .location(job.getLocation())
+                    .requirements(job.getRequirements())
+                    .sortOrder(job.getSortOrder())
+                    .shifts(shifts)
+                    .build());
+        }
+        return result;
+    }
+
+    private PublicOptionDto toPublicOptionDto(RegistrationOption opt) {
+        RegistrationJob job = opt.getJob();
+        JsonNode meta = opt.getMetadataJson();
+        String jobTitle = job != null ? job.getTitle() : textOrNull(meta, "jobTitle");
+        String jobDescription = job != null ? job.getDescription() : textOrNull(meta, "jobDescription");
+        String location = job != null && job.getLocation() != null ? job.getLocation() : textOrNull(meta, "location");
+        String requirements = job != null && job.getRequirements() != null ? job.getRequirements() : textOrNull(meta, "requirements");
+        String startTime = firstNonBlank(textOrNull(meta, "startTime"), textOrNull(meta, "start_time"));
+        String endTime = firstNonBlank(textOrNull(meta, "endTime"), textOrNull(meta, "end_time"));
+        Integer feeCents = intOrNull(meta, "feeCents", "fee_cents");
+        Integer spotsRemaining = opt.getMaxCapacity() != null
+                ? Math.max(0, opt.getMaxCapacity() - opt.getReservedCount())
+                : null;
+
+        return PublicOptionDto.builder()
+                .id(opt.getId())
+                .optionType(opt.getOptionType())
+                .label(opt.getLabel())
+                .jobTitle(jobTitle)
+                .jobDescription(jobDescription)
+                .shiftName(opt.getLabel())
+                .startTime(startTime)
+                .endTime(endTime)
+                .location(location)
+                .requirements(requirements)
+                .feeCents(feeCents)
+                .sortOrder(opt.getSortOrder())
+                .metadataJson(meta)
+                .visibleToRoles(registrationRoleService.extractVisibleToRoles(opt.getVisibleToRolesJson()))
+                .maxCapacity(opt.getMaxCapacity())
+                .reservedCount(opt.getReservedCount())
+                .spotsRemaining(spotsRemaining)
+                .build();
+    }
+
+    private String textOrNull(JsonNode node, String field) {
+        if (node == null || !node.hasNonNull(field)) return null;
+        String val = node.get(field).asText(null);
+        return (val != null && !val.isBlank()) ? val : null;
+    }
+
+    private String firstNonBlank(String a, String b) {
+        return a != null ? a : b;
+    }
+
+    private Integer intOrNull(JsonNode node, String... fields) {
+        if (node == null) return null;
+        for (String f : fields) {
+            if (node.hasNonNull(f) && node.get(f).isNumber()) {
+                return node.get(f).asInt();
+            }
+        }
+        return null;
     }
 
     @Transactional(readOnly = true)
     public List<RegistrationForm> listFormsByOrg(UUID orgId) {
         return formRepository.findByOrgIdOrderByCreatedAtUtcDesc(orgId);
+    }
+
+    @Transactional(readOnly = true)
+    public PublicFormResponseDto getAdminFormDetail(UUID orgId, UUID formId) {
+        RegistrationForm form = formRepository.findById(formId)
+                .orElseThrow(() -> new EntityNotFoundException("Form not found: " + formId));
+        if (!form.getOrgId().equals(orgId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Form belongs to another organization");
+        }
+
+        Integer publishedVersion = versionRepository.findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(formId, 0)
+                .map(RegistrationFormVersion::getVersion)
+                .orElse(null);
+
+        boolean hasDraft = versionRepository.findByFormIdAndVersion(formId, 0).isPresent();
+
+        // Content source for admin builder: prefer draft version 0 if present, else published version
+        RegistrationFormVersion contentVersion = versionRepository.findByFormIdAndVersion(formId, 0)
+                .orElseGet(() -> versionRepository.findTopByFormIdOrderByVersionDesc(formId).orElse(null));
+
+        List<RegistrationJob> allJobs = contentVersion == null ? List.of() : jobRepository.findByFormVersionIdOrderBySortOrderAsc(contentVersion.getId());
+        List<RegistrationOption> allOptions = contentVersion == null ? List.of() : optionRepository.findByFormVersionIdOrderBySortOrderAsc(contentVersion.getId());
+        List<PublicOptionDto> optionDtos = allOptions.stream()
+                .map(this::toPublicOptionDto)
+                .toList();
+        List<PublicJobDto> jobDtos = buildPublicJobs(allJobs, allOptions, true);
+
+        return PublicFormResponseDto.builder()
+                .id(form.getId())
+                .orgId(form.getOrgId())
+                .slug(form.getSlug())
+                .title(form.getTitle())
+                .description(form.getDescription())
+                .detailsHtml(form.getDetailsHtml())
+                .formMode(form.getFormMode())
+                .externalEventId(form.getExternalEventId())
+                .eventTimezone(form.getEventTimezone())
+                .goLiveAtUtc(form.getGoLiveAtUtc())
+                .isActive(form.getIsActive())
+                .live(cutoffWindowEvaluator.isFormLive(form))
+                .previewAllowed(true)
+                .activeVersionId(contentVersion != null ? contentVersion.getId() : null)
+                .activeVersion(publishedVersion)
+                .publishedVersion(publishedVersion)
+                .hasDraft(hasDraft)
+                .schemaJson(contentVersion != null ? contentVersion.getSchemaJson() : null)
+                .logicRulesJson(contentVersion != null ? contentVersion.getLogicRulesJson() : null)
+                .configJson(contentVersion != null ? contentVersion.getConfigJson() : null)
+                .cutoffWindowsJson(contentVersion != null ? contentVersion.getCutoffWindowsJson() : null)
+                .activeWindow(contentVersion != null ? cutoffWindowEvaluator.resolveActiveWindow(contentVersion.getCutoffWindowsJson()) : null)
+                .jobs(jobDtos)
+                .options(optionDtos)
+                .availableRoles(registrationRoleService.listRolesForForm(orgId, formId))
+                .build();
     }
 
     @Transactional

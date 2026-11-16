@@ -5,7 +5,9 @@ import com.kahua.registration.entity.AgreementTemplate;
 import com.kahua.registration.entity.FormAccountQuota;
 import com.kahua.registration.entity.RegistrationForm;
 import com.kahua.registration.entity.RegistrationFormVersion;
+import com.kahua.registration.service.QuestionCategoryService;
 import com.kahua.registration.service.RegistrationFormService;
+import com.kahua.registration.service.RegistrationRoleService;
 import com.kahua.registration.service.RegistrationSubmissionService;
 import com.kuleanasystems.security.TenantSecurityUtil;
 import jakarta.validation.Valid;
@@ -22,12 +24,14 @@ import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/registration/admin")
-@PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN')")
+@PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER')")
 @RequiredArgsConstructor
 public class AdminRegistrationController {
 
     private final RegistrationFormService formService;
     private final RegistrationSubmissionService submissionService;
+    private final RegistrationRoleService roleService;
+    private final QuestionCategoryService questionCategoryService;
 
     @GetMapping("/forms")
     public ResponseEntity<List<RegistrationForm>> listForms(
@@ -35,6 +39,15 @@ public class AdminRegistrationController {
             Authentication auth) {
         UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
         return ResponseEntity.ok(formService.listFormsByOrg(orgId));
+    }
+
+    @GetMapping("/forms/{formId}")
+    public ResponseEntity<PublicFormResponseDto> getFormDetail(
+            @PathVariable UUID formId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(formService.getAdminFormDetail(orgId, formId));
     }
 
     @PostMapping("/forms")
@@ -45,6 +58,16 @@ public class AdminRegistrationController {
         String targetOrg = request.getOrgId() != null ? request.getOrgId().toString() : orgIdHeader;
         UUID orgId = resolveRequiredOrgId(targetOrg, auth);
         return ResponseEntity.status(HttpStatus.CREATED).body(formService.createForm(orgId, request));
+    }
+
+    @PutMapping("/forms/{formId}")
+    public ResponseEntity<PublicFormResponseDto> updateForm(
+            @PathVariable UUID formId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody AdminFormSaveRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(formService.saveForm(orgId, formId, request));
     }
 
     @PostMapping("/forms/{formId}/versions")
@@ -112,6 +135,147 @@ public class AdminRegistrationController {
             Authentication auth) {
         UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
         return ResponseEntity.ok(submissionService.patchAdminSubmission(orgId, id, auth.getName(), request));
+    }
+
+    @GetMapping("/forms/{formId}/roles")
+    public ResponseEntity<List<RegistrationRoleDto>> listRoles(
+            @PathVariable UUID formId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(roleService.listRolesForForm(orgId, formId));
+    }
+
+    @PostMapping("/forms/{formId}/roles")
+    public ResponseEntity<RegistrationRoleDto> createRole(
+            @PathVariable UUID formId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody AdminRoleCreateRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.status(HttpStatus.CREATED).body(roleService.createRole(orgId, formId, request));
+    }
+
+    @PutMapping("/roles/{roleId}")
+    public ResponseEntity<RegistrationRoleDto> updateRole(
+            @PathVariable UUID roleId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody AdminRoleUpdateRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(roleService.updateRole(orgId, roleId, request));
+    }
+
+    @DeleteMapping("/roles/{roleId}")
+    public ResponseEntity<Void> deleteRole(
+            @PathVariable UUID roleId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        roleService.deleteRole(orgId, roleId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/forms/{formId}/user-roles")
+    public ResponseEntity<List<RegistrationUserRoleDto>> listUserRoles(
+            @PathVariable UUID formId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(roleService.listUserRolesForForm(orgId, formId));
+    }
+
+    @PutMapping("/forms/{formId}/user-roles/{accountUserId}")
+    public ResponseEntity<List<RegistrationUserRoleDto>> assignUserRoles(
+            @PathVariable UUID formId,
+            @PathVariable String accountUserId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody AdminUserRoleAssignRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(roleService.assignUserRoles(orgId, formId, accountUserId, auth.getName(), request));
+    }
+
+    @GetMapping("/forms/{formId}/role-links")
+    public ResponseEntity<List<RegistrationRoleLinkDto>> listRoleLinks(
+            @PathVariable UUID formId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(roleService.listRoleLinksForForm(orgId, formId));
+    }
+
+    @PostMapping("/forms/{formId}/role-links")
+    public ResponseEntity<RegistrationRoleLinkDto> createRoleLink(
+            @PathVariable UUID formId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody AdminRoleLinkCreateRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.status(HttpStatus.CREATED).body(roleService.createRoleLink(orgId, formId, request));
+    }
+
+    @PutMapping("/role-links/{linkId}")
+    public ResponseEntity<RegistrationRoleLinkDto> updateRoleLink(
+            @PathVariable UUID linkId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody AdminRoleLinkUpdateRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(roleService.updateRoleLink(orgId, linkId, request));
+    }
+
+    @DeleteMapping("/role-links/{linkId}")
+    public ResponseEntity<Void> deleteRoleLink(
+            @PathVariable UUID linkId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        roleService.deleteRoleLink(orgId, linkId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/question-categories")
+    public ResponseEntity<List<QuestionCategoryDto>> listQuestionCategories(
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @RequestParam(defaultValue = "false") boolean includeArchived,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(questionCategoryService.listCategories(orgId, includeArchived));
+    }
+
+    @PostMapping("/question-categories")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN')")
+    public ResponseEntity<QuestionCategoryDto> createQuestionCategory(
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody QuestionCategoryRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(questionCategoryService.createCategory(orgId, request));
+    }
+
+    @PutMapping("/question-categories/{categoryId}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN')")
+    public ResponseEntity<QuestionCategoryDto> updateQuestionCategory(
+            @PathVariable UUID categoryId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody QuestionCategoryRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(questionCategoryService.updateCategory(orgId, categoryId, request));
+    }
+
+    @DeleteMapping("/question-categories/{categoryId}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN')")
+    public ResponseEntity<QuestionCategoryDto> deleteOrArchiveQuestionCategory(
+            @PathVariable UUID categoryId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return questionCategoryService.deleteOrArchiveCategory(orgId, categoryId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.noContent().build());
     }
 
     private UUID resolveRequiredOrgId(String orgIdHeader, Authentication auth) {

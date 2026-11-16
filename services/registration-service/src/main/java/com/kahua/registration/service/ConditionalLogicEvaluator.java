@@ -12,6 +12,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -22,19 +23,53 @@ public class ConditionalLogicEvaluator {
 
     public record EvaluationResult(Set<String> visibleFieldIds, ObjectNode sanitizedAnswers) {}
 
+    public void validateRoleVisibilityGuardrails(JsonNode schemaJson, JsonNode logicRulesJson) {
+        if (schemaJson == null || !schemaJson.isObject()) {
+            return;
+        }
+        JsonNode fieldsNode = schemaJson.get("fields");
+        if (fieldsNode == null || !fieldsNode.isArray()) {
+            return;
+        }
+        Set<String> ageRuleFields = extractAgeRuleFieldIds(logicRulesJson);
+        for (JsonNode field : fieldsNode) {
+            JsonNode visibleToRoles = field.get("visibleToRoles");
+            if (visibleToRoles != null && visibleToRoles.isArray() && !visibleToRoles.isEmpty()) {
+                if (isComplianceField(field, ageRuleFields)) {
+                    String id = field.path("id").asText("unknown");
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                            "Compliance guardrail: DOB/age-determination field '" + id + "' cannot be restricted by visibleToRoles");
+                }
+            }
+        }
+    }
+
     public JsonNode stripAdminOnlyFieldsFromSchema(JsonNode schemaJson) {
+        return stripHiddenFieldsFromSchema(schemaJson, null, null, false);
+    }
+
+    public JsonNode stripHiddenFieldsFromSchema(
+            JsonNode schemaJson,
+            JsonNode logicRulesJson,
+            Collection<String> activeRoles,
+            boolean isAdminPreview) {
         if (schemaJson == null || !schemaJson.isObject()) {
             return schemaJson;
         }
         ObjectNode copy = (ObjectNode) schemaJson.deepCopy();
         JsonNode fieldsNode = copy.get("fields");
         if (fieldsNode != null && fieldsNode.isArray()) {
+            Set<String> ageRuleFields = extractAgeRuleFieldIds(logicRulesJson);
             ArrayNode filtered = objectMapper.createArrayNode();
             for (JsonNode field : fieldsNode) {
                 String visibility = field.path("visibility").asText("PUBLIC");
-                if (!"ADMIN_ONLY".equalsIgnoreCase(visibility)) {
-                    filtered.add(field);
+                if (!isAdminPreview && "ADMIN_ONLY".equalsIgnoreCase(visibility)) {
+                    continue;
                 }
+                if (activeRoles != null && !isComplianceField(field, ageRuleFields) && !isFieldVisibleToRoles(field, activeRoles)) {
+                    continue;
+                }
+                filtered.add(field);
             }
             copy.set("fields", filtered);
         }
@@ -49,10 +84,26 @@ public class ConditionalLogicEvaluator {
             JsonNode participantProfile,
             JsonNode rawAnswers,
             boolean validateRequired) {
+        return evaluateAndSanitize(
+                schemaJson, logicRulesJson, configJson, eventTimezone,
+                participantProfile, rawAnswers, validateRequired, null);
+    }
+
+    public EvaluationResult evaluateAndSanitize(
+            JsonNode schemaJson,
+            JsonNode logicRulesJson,
+            JsonNode configJson,
+            String eventTimezone,
+            JsonNode participantProfile,
+            JsonNode rawAnswers,
+            boolean validateRequired,
+            Collection<String> activeRoles) {
 
         Map<String, JsonNode> fieldDefs = new LinkedHashMap<>();
         Set<String> adminOnlyFields = new HashSet<>();
+        Set<String> roleHiddenFields = new HashSet<>();
         Set<String> visibleFields = new LinkedHashSet<>();
+        Set<String> ageRuleFields = extractAgeRuleFieldIds(logicRulesJson);
 
         if (schemaJson != null && schemaJson.has("fields") && schemaJson.get("fields").isArray()) {
             for (JsonNode field : schemaJson.get("fields")) {
@@ -62,6 +113,8 @@ public class ConditionalLogicEvaluator {
                 String visibility = field.path("visibility").asText("PUBLIC");
                 if ("ADMIN_ONLY".equalsIgnoreCase(visibility)) {
                     adminOnlyFields.add(id);
+                } else if (activeRoles != null && !isComplianceField(field, ageRuleFields) && !isFieldVisibleToRoles(field, activeRoles)) {
+                    roleHiddenFields.add(id);
                 } else {
                     // Fields targeted by a SHOW rule start hidden unless rule matches
                     visibleFields.add(id);
@@ -75,7 +128,7 @@ public class ConditionalLogicEvaluator {
         if (logicRulesJson != null && logicRulesJson.isArray()) {
             for (JsonNode rule : logicRulesJson) {
                 String targetId = rule.path("targetFieldId").asText(null);
-                if (targetId == null || adminOnlyFields.contains(targetId)) continue;
+                if (targetId == null || adminOnlyFields.contains(targetId) || roleHiddenFields.contains(targetId)) continue;
                 String action = rule.path("action").asText("SHOW").toUpperCase();
                 if ("HIDE".equals(action)) {
                     hideRulesByTarget.computeIfAbsent(targetId, k -> new ArrayList<>()).add(rule);
@@ -290,6 +343,70 @@ public class ConditionalLogicEvaluator {
         if (val == null || val.isNull()) return true;
         if (val.isTextual()) return val.asText().isBlank();
         if (val.isArray()) return val.isEmpty();
+        return false;
+    }
+
+    private Set<String> extractAgeRuleFieldIds(JsonNode logicRulesJson) {
+        if (logicRulesJson == null || !logicRulesJson.isArray()) {
+            return Set.of();
+        }
+        Set<String> result = new HashSet<>();
+        for (JsonNode rule : logicRulesJson) {
+            JsonNode conditions = rule.get("conditions");
+            if (conditions == null || !conditions.isArray()) continue;
+            for (JsonNode cond : conditions) {
+                if ("ageAtEventDate".equalsIgnoreCase(cond.path("operator").asText(""))) {
+                    String field = cond.path("field").asText("").trim();
+                    if (!field.isEmpty()) {
+                        if (field.startsWith("participant.")) {
+                            result.add(field.substring("participant.".length()).toLowerCase(Locale.ROOT));
+                        } else {
+                            result.add(field.toLowerCase(Locale.ROOT));
+                        }
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private boolean isComplianceField(JsonNode field, Set<String> ageRuleFields) {
+        String id = field.path("id").asText("").trim().toLowerCase(Locale.ROOT);
+        String type = field.path("type").asText("").trim().toLowerCase(Locale.ROOT);
+        String category = field.path("category").asText("").trim().toUpperCase(Locale.ROOT);
+        if ("DATE_OF_BIRTH".equals(category) || containsDobToken(id) || containsDobToken(type)) {
+            return true;
+        }
+        return !id.isEmpty() && ageRuleFields.contains(id);
+    }
+
+    private boolean containsDobToken(String value) {
+        if (value.isEmpty()) return false;
+        return value.contains("dob")
+                || value.contains("dateofbirth")
+                || value.contains("date_of_birth")
+                || value.contains("birthdate")
+                || value.contains("birth_date");
+    }
+
+    private boolean isFieldVisibleToRoles(JsonNode field, Collection<String> activeRoles) {
+        JsonNode visibleToRoles = field.get("visibleToRoles");
+        if (visibleToRoles == null || !visibleToRoles.isArray() || visibleToRoles.isEmpty()) {
+            return true;
+        }
+        if (activeRoles == null || activeRoles.isEmpty()) {
+            return false;
+        }
+        Set<String> normalizedActive = activeRoles.stream()
+                .filter(Objects::nonNull)
+                .map(s -> s.trim().toUpperCase(Locale.ROOT))
+                .collect(Collectors.toSet());
+        for (JsonNode item : visibleToRoles) {
+            String code = item.asText("").trim().toUpperCase(Locale.ROOT);
+            if (!code.isEmpty() && normalizedActive.contains(code)) {
+                return true;
+            }
+        }
         return false;
     }
 }

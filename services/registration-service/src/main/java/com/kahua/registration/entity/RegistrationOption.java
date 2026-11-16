@@ -1,6 +1,7 @@
 package com.kahua.registration.entity;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -24,6 +25,14 @@ public class RegistrationOption {
     @JoinColumn(name = "form_version_id", nullable = false)
     private RegistrationFormVersion formVersion;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "job_id")
+    private RegistrationJob job;
+
+    @Column(name = "sort_order", nullable = false)
+    @Builder.Default
+    private Integer sortOrder = 0;
+
     @Column(name = "external_ref_id", length = 255)
     private String externalRefId;
 
@@ -36,6 +45,10 @@ public class RegistrationOption {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "metadata_json", nullable = false)
     private JsonNode metadataJson;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "visible_to_roles_json", nullable = false)
+    private JsonNode visibleToRolesJson;
 
     @Column(name = "max_capacity")
     private Integer maxCapacity;
@@ -52,6 +65,8 @@ public class RegistrationOption {
     @PrePersist
     protected void onCreate() {
         if (reservedCount == null) reservedCount = 0;
+        if (sortOrder == null) sortOrder = 0;
         if (version == null) version = 0L;
+        if (visibleToRolesJson == null) visibleToRolesJson = JsonNodeFactory.instance.arrayNode();
     }
 }

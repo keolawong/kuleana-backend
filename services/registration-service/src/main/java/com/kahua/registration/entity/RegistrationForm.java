@@ -34,6 +34,9 @@ public class RegistrationForm {
     @Column(columnDefinition = "TEXT")
     private String description;
 
+    @Column(name = "details_html", columnDefinition = "TEXT")
+    private String detailsHtml;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "form_mode", nullable = false, length = 40)
     private FormMode formMode;

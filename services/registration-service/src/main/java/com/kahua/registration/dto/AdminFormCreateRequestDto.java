@@ -21,14 +21,17 @@ public class AdminFormCreateRequestDto {
     @NotBlank
     private String slug;
 
-    @NotBlank
+    @NotBlank(message = "Form title is required")
     private String title;
 
     private String description;
 
+    private String detailsHtml;
+
     @NotNull
     private FormMode formMode;
 
+    @NotBlank(message = "An event or operation must be selected")
     private String externalEventId;
 
     private String eventTimezone;

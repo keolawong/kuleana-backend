@@ -22,6 +22,7 @@ public class SubmissionDraftRequestDto {
     private JsonNode answers;
     private List<UUID> selectedOptionIds;
     private String expectedWindowId;
+    private String linkCode;
 
     @Builder.Default
     private Map<String, Object> unknownFields = new HashMap<>();

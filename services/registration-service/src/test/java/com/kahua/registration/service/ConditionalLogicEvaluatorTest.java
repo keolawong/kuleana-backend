@@ -163,4 +163,69 @@ class ConditionalLogicEvaluatorTest {
         assertEquals(1, stripped.get("fields").size());
         assertEquals("shirt", stripped.get("fields").get(0).get("id").asText());
     }
+
+    @Test
+    void enforcesRoleVisibilityUnionAndSkipsRequiredForHiddenFields() throws Exception {
+        JsonNode schema = objectMapper.readTree("""
+            {
+              "fields": [
+                {"id": "shirtSize", "label": "Shirt Size", "required": true},
+                {"id": "crewBadge", "label": "Crew Badge", "required": true, "visibleToRoles": ["CREW", "CAPTAIN"]},
+                {"id": "vipLounge", "label": "VIP Lounge", "required": true, "visibleToRoles": ["VIP"]},
+                {"id": "dob", "label": "Date of Birth", "type": "date", "required": true}
+              ]
+            }
+            """);
+
+        JsonNode answers = objectMapper.readTree("""
+            {
+              "shirtSize": "M",
+              "vipLounge": "YES",
+              "dob": "1995-04-12"
+            }
+            """);
+
+        // Active role = CAPTAIN -> shirtSize (all), crewBadge (matches CAPTAIN), dob (all) are visible; vipLounge is hidden
+        // crewBadge is required and missing -> 400
+        ResponseStatusException missingRequired = assertThrows(ResponseStatusException.class, () ->
+                evaluator.evaluateAndSanitize(
+                        schema, null, null, "America/Denver", null, answers, true, java.util.List.of("CAPTAIN")));
+        assertEquals(400, missingRequired.getStatusCode().value());
+
+        // Active role = GENERAL -> crewBadge and vipLounge are both hidden, so required check on them is skipped and stale vipLounge is stripped
+        ConditionalLogicEvaluator.EvaluationResult result = evaluator.evaluateAndSanitize(
+                schema, null, null, "America/Denver", null, answers, true, java.util.List.of("GENERAL"));
+        assertTrue(result.visibleFieldIds().contains("shirtSize"));
+        assertTrue(result.visibleFieldIds().contains("dob"));
+        assertFalse(result.visibleFieldIds().contains("crewBadge"));
+        assertFalse(result.visibleFieldIds().contains("vipLounge"));
+        assertFalse(result.sanitizedAnswers().has("vipLounge"));
+    }
+
+    @Test
+    void complianceGuardrailRejectsRoleRestrictionOnDobAndAgeFields() throws Exception {
+        JsonNode dobIdSchema = objectMapper.readTree("""
+            {"fields": [{"id": "dateOfBirth", "type": "date", "visibleToRoles": ["VIP"]}]}
+            """);
+        ResponseStatusException ex1 = assertThrows(ResponseStatusException.class, () ->
+                evaluator.validateRoleVisibilityGuardrails(dobIdSchema, null));
+        assertEquals(400, ex1.getStatusCode().value());
+
+        JsonNode ageRuleSchema = objectMapper.readTree("""
+            {"fields": [{"id": "memberSince", "type": "date", "visibleToRoles": ["VIP"]}]}
+            """);
+        JsonNode ageRules = objectMapper.readTree("""
+            [{"targetFieldId": "waiver", "action": "SHOW", "conditions": [{"field": "memberSince", "operator": "ageAtEventDate", "value": 18}]}]
+            """);
+        ResponseStatusException ex2 = assertThrows(ResponseStatusException.class, () ->
+                evaluator.validateRoleVisibilityGuardrails(ageRuleSchema, ageRules));
+        assertEquals(400, ex2.getStatusCode().value());
+
+        JsonNode dobCategorySchema = objectMapper.readTree("""
+            {"fields": [{"id": "customBirthInput", "type": "text", "category": "DATE_OF_BIRTH", "visibleToRoles": ["VIP"]}]}
+            """);
+        ResponseStatusException ex3 = assertThrows(ResponseStatusException.class, () ->
+                evaluator.validateRoleVisibilityGuardrails(dobCategorySchema, null));
+        assertEquals(400, ex3.getStatusCode().value());
+    }
 }

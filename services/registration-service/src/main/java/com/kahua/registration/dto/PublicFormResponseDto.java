@@ -23,16 +23,27 @@ public class PublicFormResponseDto {
     private String slug;
     private String title;
     private String description;
+    private String detailsHtml;
     private FormMode formMode;
+    private String externalEventId;
     private String eventTimezone;
     private OffsetDateTime goLiveAtUtc;
+    private Boolean isActive;
     private boolean live;
+    private Boolean previewAllowed;
     private UUID activeVersionId;
     private Integer activeVersion;
+    private Integer publishedVersion;
+    private Boolean hasDraft;
     private JsonNode schemaJson;
     private JsonNode logicRulesJson;
     private JsonNode configJson;
+    private JsonNode cutoffWindowsJson;
     private CutoffWindowResultDto activeWindow;
+    private List<PublicJobDto> jobs;
     private List<PublicOptionDto> options;
     private List<AgreementTemplateDto> agreements;
+    private List<String> activeRoles;
+    private String appliedLinkCode;
+    private List<RegistrationRoleDto> availableRoles;
 }
