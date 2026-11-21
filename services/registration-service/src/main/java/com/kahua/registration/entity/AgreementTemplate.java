@@ -1,6 +1,7 @@
 package com.kahua.registration.entity;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -11,8 +12,7 @@ import java.util.UUID;
 @Entity
 @Table(
     name = "agreement_templates",
-    schema = "registration",
-    uniqueConstraints = @UniqueConstraint(name = "uq_agreement_templates_org_key_ver", columnNames = {"org_id", "template_key", "version"})
+    schema = "registration"
 )
 @Data
 @Builder
@@ -26,6 +26,9 @@ public class AgreementTemplate {
 
     @Column(name = "org_id", nullable = false)
     private UUID orgId;
+
+    @Column(name = "form_id")
+    private UUID formId;
 
     @Column(name = "template_key", nullable = false, length = 128)
     private String templateKey;
@@ -57,6 +60,19 @@ public class AgreementTemplate {
     @Column(name = "content_hash", nullable = false, length = 64)
     private String contentHash;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "visible_to_roles", nullable = false)
+    @Builder.Default
+    private JsonNode visibleToRolesJson = JsonNodeFactory.instance.arrayNode();
+
+    @Column(name = "enforcement_policy", nullable = false, length = 32)
+    @Builder.Default
+    private String enforcementPolicy = "STATUS_ONLY";
+
+    @Column(name = "requires_resign", nullable = false)
+    @Builder.Default
+    private Boolean requiresResign = false;
+
     @Column(name = "is_active", nullable = false)
     @Builder.Default
     private Boolean isActive = true;
@@ -65,6 +81,9 @@ public class AgreementTemplate {
     protected void onCreate() {
         if (ageRule == null) ageRule = "ALL_AGES";
         if (requirementMode == null) requirementMode = "REQUIRED";
+        if (visibleToRolesJson == null) visibleToRolesJson = JsonNodeFactory.instance.arrayNode();
+        if (enforcementPolicy == null) enforcementPolicy = "STATUS_ONLY";
+        if (requiresResign == null) requiresResign = false;
         if (isActive == null) isActive = true;
     }
 }

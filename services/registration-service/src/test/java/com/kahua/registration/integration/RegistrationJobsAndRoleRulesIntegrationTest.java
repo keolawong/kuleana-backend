@@ -528,6 +528,218 @@ class RegistrationJobsAndRoleRulesIntegrationTest {
         assertFalse(persistedCodes.contains("AGE_LTE_24"));
     }
 
+    @Test
+    void liveRoleDeliveryConvergenceUpdateAndSwapRevalidation() throws Exception {
+        UUID formId = createForm("live-roles-2026", "Live Roles Event", "EVT-LIVE-ROLES");
+
+        createRole(formId, "DEFAULT_VOL", "Default Volunteer", true);
+        createRole(formId, "CREW", "Flight Crew", false);
+        createRole(formId, "PILOT_CREW", "Pilot Crew", false);
+        createRole(formId, "MEDICAL", "Medical Team", false);
+        UUID adminAssignedId = createRole(formId, "VIP", "VIP", false);
+
+        // Pre-assign VIP role by admin so we verify updateSubmission preserves admin-assigned roles
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}/user-roles/{accountUserId}", formId, "maya@example.com")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("roleIds", List.of(adminAssignedId)))))
+                .andExpect(status().isOk());
+
+        String savePayload = """
+            {
+              "title": "Live Roles Event",
+              "publish": true,
+              "schemaJson": {
+                "fields": [
+                  {
+                    "id": "track",
+                    "label": "Track",
+                    "type": "select",
+                    "required": true,
+                    "options": ["Crew", "Medical"],
+                    "roleAssignments": {"Crew": ["CREW"], "Medical": ["MEDICAL"]}
+                  },
+                  {
+                    "id": "crewTier",
+                    "label": "Crew Tier",
+                    "type": "radio",
+                    "required": true,
+                    "visibleToRoles": ["CREW"],
+                    "options": ["Pilot", "Ground"],
+                    "roleAssignments": {"Pilot": ["PILOT_CREW"]}
+                  },
+                  {
+                    "id": "adminOnly",
+                    "label": "Admin Only",
+                    "type": "text",
+                    "visibility": "ADMIN_ONLY"
+                  }
+                ]
+              },
+              "logicRulesJson": [],
+              "configJson": {"eventStartDate": "2026-10-03", "maxPerAccount": 5},
+              "cutoffWindowsJson": [],
+              "jobs": [
+                {
+                  "title": "Operations",
+                  "shifts": [
+                    {
+                      "optionType": "SHIFT_POSITION",
+                      "label": "Pilot Launch",
+                      "visibleToRoles": ["PILOT_CREW"],
+                      "maxCapacity": 10
+                    },
+                    {
+                      "optionType": "SHIFT_POSITION",
+                      "label": "Crew General",
+                      "visibleToRoles": ["CREW"],
+                      "maxCapacity": 10
+                    },
+                    {
+                      "optionType": "SHIFT_POSITION",
+                      "label": "Medical Tent",
+                      "visibleToRoles": ["MEDICAL"],
+                      "maxCapacity": 10
+                    }
+                  ]
+                }
+              ]
+            }
+            """;
+
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(savePayload))
+                .andExpect(status().isOk());
+
+        // 1. Public form delivery includes derivable-role fields/options & availableRoles, while activeRoles stays base-only
+        MvcResult publicRes = mockMvc.perform(get("/api/registration/forms/{slug}", "live-roles-2026")
+                        .header("Authorization", "Bearer " + userAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.activeRoles", hasItems("DEFAULT_VOL", "VIP")))
+                .andExpect(jsonPath("$.activeRoles", not(hasItem("CREW"))))
+                .andExpect(jsonPath("$.activeRoles", not(hasItem("PILOT_CREW"))))
+                .andExpect(jsonPath("$.availableRoles", hasSize(5)))
+                .andExpect(jsonPath("$.schemaJson.fields[*].id", hasItems("track", "crewTier")))
+                .andExpect(jsonPath("$.schemaJson.fields[*].id", not(hasItem("adminOnly"))))
+                .andExpect(jsonPath("$.options[*].label", hasItems("Pilot Launch", "Crew General", "Medical Tent")))
+                .andReturn();
+
+        JsonNode publicJson = objectMapper.readTree(publicRes.getResponse().getContentAsString());
+        UUID pilotLaunchId = null;
+        UUID crewGeneralId = null;
+        UUID medicalTentId = null;
+        for (JsonNode opt : publicJson.get("options")) {
+            String label = opt.get("label").asText();
+            UUID id = UUID.fromString(opt.get("id").asText());
+            if ("Pilot Launch".equals(label)) pilotLaunchId = id;
+            if ("Crew General".equals(label)) crewGeneralId = id;
+            if ("Medical Tent".equals(label)) medicalTentId = id;
+        }
+        assertNotNull(pilotLaunchId);
+        assertNotNull(crewGeneralId);
+        assertNotNull(medicalTentId);
+
+        // 2. Multi-hop convergence enforces required on newly unlocked crewTier
+        String missingHopPayload = """
+            {
+              "participantProfile": {"firstName": "Maya", "lastName": "Lin"},
+              "answers": {"track": "Crew"},
+              "selectedOptionIds": ["%s"],
+              "signedAgreements": [{
+                "templateVersionId": "%s",
+                "participantId": "p1",
+                "participantName": "Maya Lin",
+                "isMinor": false,
+                "esignConsentAccepted": true,
+                "signerName": "Maya Lin",
+                "signatureData": "data:image/png;base64,abc"
+              }]
+            }
+            """.formatted(crewGeneralId, waiverTemplate.getId());
+
+        mockMvc.perform(post("/api/registration/forms/{slug}/submit", "live-roles-2026")
+                        .header("Authorization", "Bearer " + userAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(missingHopPayload))
+                .andExpect(status().isBadRequest());
+
+        // 3. Full multi-hop submit: Crew -> CREW -> unlocks crewTier=Pilot -> PILOT_CREW -> allows Pilot Launch option
+        String fullHopPayload = """
+            {
+              "participantProfile": {"firstName": "Maya", "lastName": "Lin"},
+              "answers": {"track": "Crew", "crewTier": "Pilot"},
+              "selectedOptionIds": ["%s"],
+              "signedAgreements": [{
+                "templateVersionId": "%s",
+                "participantId": "p1",
+                "participantName": "Maya Lin",
+                "isMinor": false,
+                "esignConsentAccepted": true,
+                "signerName": "Maya Lin",
+                "signatureData": "data:image/png;base64,abc"
+              }]
+            }
+            """.formatted(pilotLaunchId, waiverTemplate.getId());
+
+        MvcResult submitRes = mockMvc.perform(post("/api/registration/forms/{slug}/submit", "live-roles-2026")
+                        .header("Authorization", "Bearer " + userAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(fullHopPayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.activeRoles", hasItems("DEFAULT_VOL", "VIP", "CREW", "PILOT_CREW")))
+                .andExpect(jsonPath("$.answersJson.crewTier").value("Pilot"))
+                .andReturn();
+
+        UUID submissionId = UUID.fromString(
+                objectMapper.readTree(submitRes.getResponse().getContentAsString()).get("id").asText());
+
+        // 4. swapOption revalidates converged roles: Crew General (CREW) succeeds, Medical Tent (MEDICAL) fails
+        mockMvc.perform(post("/api/registration/submissions/{id}/swap", submissionId)
+                        .header("Authorization", "Bearer " + userAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "oldOptionId", pilotLaunchId,
+                                "newOptionId", crewGeneralId))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/registration/submissions/{id}/swap", submissionId)
+                        .header("Authorization", "Bearer " + userAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "oldOptionId", crewGeneralId,
+                                "newOptionId", medicalTentId))))
+                .andExpect(status().isBadRequest());
+
+        // 5. updateSubmission revalidates & revokes old SYSTEM_QUESTION_RULE roles (CREW, PILOT_CREW) and grants MEDICAL, preserving VIP
+        String updatePayload = """
+            {
+              "answers": {"track": "Medical", "crewTier": "Pilot"}
+            }
+            """;
+
+        mockMvc.perform(put("/api/registration/submissions/{id}", submissionId)
+                        .header("Authorization", "Bearer " + userAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updatePayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.activeRoles", hasItems("DEFAULT_VOL", "VIP", "MEDICAL")))
+                .andExpect(jsonPath("$.activeRoles", not(hasItem("CREW"))))
+                .andExpect(jsonPath("$.activeRoles", not(hasItem("PILOT_CREW"))));
+
+        List<String> updatedUserRoleCodes = userRoleRepository
+                .findWithRoleByOrgAndEventAndUser(orgId, "EVT-LIVE-ROLES", "maya@example.com")
+                .stream()
+                .map(ur -> ur.getRole().getCode())
+                .toList();
+        assertTrue(updatedUserRoleCodes.containsAll(List.of("VIP", "MEDICAL")));
+        assertFalse(updatedUserRoleCodes.contains("CREW"));
+        assertFalse(updatedUserRoleCodes.contains("PILOT_CREW"));
+    }
+
     private UUID createForm(String slug, String title, String externalEventId) throws Exception {
         String payload = objectMapper.writeValueAsString(Map.of(
                 "slug", slug,

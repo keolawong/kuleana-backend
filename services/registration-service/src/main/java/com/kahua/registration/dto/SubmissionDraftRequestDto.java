@@ -23,6 +23,7 @@ public class SubmissionDraftRequestDto {
     private List<UUID> selectedOptionIds;
     private String expectedWindowId;
     private String linkCode;
+    private List<SignedAgreementRequestDto> signedAgreements;
 
     @Builder.Default
     private Map<String, Object> unknownFields = new HashMap<>();

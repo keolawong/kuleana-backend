@@ -80,9 +80,11 @@ public class PublicRegistrationController {
     public ResponseEntity<PublicSubmissionResponseDto> updateSubmission(
             @PathVariable UUID id,
             @Valid @RequestBody SubmissionDraftRequestDto request,
-            Authentication auth) {
+            Authentication auth,
+            HttpServletRequest httpRequest) {
         String userId = requireAuthenticatedUser(auth);
-        return ResponseEntity.ok(submissionService.updateSubmission(id, userId, request));
+        return ResponseEntity.ok(submissionService.updateSubmission(
+                id, userId, request, extractClientIp(httpRequest), httpRequest.getHeader("User-Agent")));
     }
 
     @PostMapping("/submissions/{id}/swap")

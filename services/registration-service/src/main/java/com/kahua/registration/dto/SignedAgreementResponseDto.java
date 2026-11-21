@@ -15,6 +15,10 @@ import java.util.UUID;
 public class SignedAgreementResponseDto {
     private UUID id;
     private UUID templateVersionId;
+    private String templateKey;
+    private Integer templateVersion;
+    private String templateType;
+    private String templateTitle;
     private String participantId;
     private String participantName;
     private Boolean isMinor;

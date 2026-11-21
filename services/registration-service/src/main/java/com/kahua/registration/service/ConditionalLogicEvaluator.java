@@ -336,7 +336,10 @@ public class ConditionalLogicEvaluator {
                 yield LocalDate.of(year, 12, 31);
             }
             case "CUSTOM_DATE" -> {
-                String custom = configJson.path("ageCutoffDate").asText("");
+                String custom = configJson.path("customCutoffDate").asText("");
+                if (custom.isBlank()) {
+                    custom = configJson.path("ageCutoffDate").asText("");
+                }
                 yield custom.isBlank() ? todayInZone : LocalDate.parse(custom);
             }
             default -> {

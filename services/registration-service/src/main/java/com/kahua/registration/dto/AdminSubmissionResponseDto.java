@@ -37,6 +37,8 @@ public class AdminSubmissionResponseDto {
     private String appliedLinkCode;
     private List<SelectionResponseDto> selections;
     private List<SignedAgreementResponseDto> signedAgreements;
+    private String waiverStatus;
+    private String enforcementPolicy;
     private OffsetDateTime createdAtUtc;
     private OffsetDateTime updatedAtUtc;
     private OffsetDateTime submittedAtUtc;

@@ -109,6 +109,15 @@ public class AdminRegistrationController {
         return ResponseEntity.status(HttpStatus.CREATED).body(formService.createAgreementVersion(orgId, request));
     }
 
+    @GetMapping("/forms/{formId}/agreements/versions")
+    public ResponseEntity<List<AgreementTemplateDto>> listAgreementVersionsForForm(
+            @PathVariable UUID formId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(formService.listAgreementVersionsForForm(orgId, formId));
+    }
+
     @GetMapping("/submissions")
     public ResponseEntity<List<AdminSubmissionResponseDto>> listSubmissions(
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,

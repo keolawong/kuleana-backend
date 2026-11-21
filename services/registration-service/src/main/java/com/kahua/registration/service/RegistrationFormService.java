@@ -16,6 +16,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -55,9 +56,7 @@ public class RegistrationFormService {
         RegistrationForm form = (isAdminPreview ? formRepository.findBySlug(slug) : formRepository.findBySlugAndIsActiveTrue(slug))
                 .orElseThrow(() -> new EntityNotFoundException("Registration form not found: " + slug));
 
-        List<RegistrationRoleDto> availableRoles = isAdminPreview
-                ? registrationRoleService.listRolesForForm(form.getOrgId(), form.getId())
-                : null;
+        List<RegistrationRoleDto> availableRoles = registrationRoleService.listRolesForForm(form.getOrgId(), form.getId());
 
         List<String> filterRoles = null;
         String appliedLinkCode = null;
@@ -157,12 +156,26 @@ public class RegistrationFormService {
         Set<String> allowedIds = !isAdminPreview && activeWindow != null && activeWindow.getAvailableOptionIds() != null
                 ? Set.copyOf(activeWindow.getAvailableOptionIds())
                 : null;
-        final List<String> effectiveFilterRoles = filterRoles;
+        final List<String> deliveryRoles;
+        if (filterRoles == null) {
+            deliveryRoles = null;
+        } else if (!isAdminPreview) {
+            Set<String> derivableRoles = extractDerivableRoleCodes(versionToLoad.getSchemaJson());
+            if (derivableRoles.isEmpty()) {
+                deliveryRoles = filterRoles;
+            } else {
+                Set<String> combined = new LinkedHashSet<>(filterRoles);
+                combined.addAll(derivableRoles);
+                deliveryRoles = List.copyOf(combined);
+            }
+        } else {
+            deliveryRoles = filterRoles;
+        }
 
         List<RegistrationOption> visibleOptions = allOptions.stream()
                 .filter(opt -> allowedIds == null || allowedIds.contains(opt.getId().toString())
                         || (opt.getExternalRefId() != null && allowedIds.contains(opt.getExternalRefId())))
-                .filter(opt -> effectiveFilterRoles == null || registrationRoleService.isOptionVisibleToRoles(opt, effectiveFilterRoles))
+                .filter(opt -> deliveryRoles == null || registrationRoleService.isOptionVisibleToRoles(opt, deliveryRoles))
                 .toList();
 
         List<PublicOptionDto> optionDtos = visibleOptions.stream()
@@ -170,26 +183,16 @@ public class RegistrationFormService {
                 .toList();
         List<PublicJobDto> jobDtos = buildPublicJobs(allJobs, visibleOptions, isAdminPreview);
 
-        List<AgreementTemplateDto> agreements = agreementTemplateRepository
-                .findByOrgIdAndIsActiveTrueOrderByTemplateKeyAscVersionDesc(form.getOrgId())
+        List<AgreementTemplateDto> agreements = esignAgreementService
+                .resolveEffectiveActiveAgreements(form.getOrgId(), form.getId())
                 .stream()
                 .filter(a -> !"DISABLED".equalsIgnoreCase(a.getRequirementMode()))
-                .map(a -> AgreementTemplateDto.builder()
-                        .id(a.getId())
-                        .templateKey(a.getTemplateKey())
-                        .version(a.getVersion())
-                        .type(a.getType())
-                        .ageRule(a.getAgeRule())
-                        .requirementMode(a.getRequirementMode())
-                        .title(a.getTitle())
-                        .summaryBulletsJson(a.getSummaryBulletsJson())
-                        .bodyHtml(a.getBodyHtml())
-                        .contentHash(a.getContentHash())
-                        .build())
+                .filter(a -> deliveryRoles == null || registrationRoleService.isAgreementVisibleToRoles(a, deliveryRoles))
+                .map(this::toAgreementTemplateDto)
                 .toList();
 
         JsonNode sanitizedSchema = conditionalLogicEvaluator.stripHiddenFieldsFromSchema(
-                versionToLoad.getSchemaJson(), versionToLoad.getLogicRulesJson(), filterRoles, isAdminPreview);
+                versionToLoad.getSchemaJson(), versionToLoad.getLogicRulesJson(), deliveryRoles, isAdminPreview);
 
         Integer publishedVersion = versionRepository.findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(form.getId(), 0)
                 .map(RegistrationFormVersion::getVersion)
@@ -642,6 +645,63 @@ public class RegistrationFormService {
         return false;
     }
 
+    private Set<String> extractDerivableRoleCodes(JsonNode schemaJson) {
+        if (schemaJson == null || !schemaJson.isObject()) {
+            return Set.of();
+        }
+        JsonNode fieldsNode = schemaJson.get("fields");
+        if (fieldsNode == null || !fieldsNode.isArray()) {
+            return Set.of();
+        }
+        Set<String> codes = new LinkedHashSet<>();
+        for (JsonNode field : fieldsNode) {
+            if ("ADMIN_ONLY".equalsIgnoreCase(field.path("visibility").asText("PUBLIC"))) {
+                continue;
+            }
+            String type = field.path("type").asText("").trim().toLowerCase(Locale.ROOT);
+            JsonNode roleAssignments = field.get("roleAssignments");
+            if (CHOICE_FIELD_TYPES.contains(type) && roleAssignments != null && !roleAssignments.isNull()) {
+                if (roleAssignments.isObject()) {
+                    for (Map.Entry<String, JsonNode> entry : roleAssignments.properties()) {
+                        collectRoleCodes(entry.getValue(), codes);
+                    }
+                } else if (roleAssignments.isArray()) {
+                    for (JsonNode entry : roleAssignments) {
+                        collectRoleCodes(entry.get("roleCodes"), codes);
+                    }
+                }
+            }
+            JsonNode ageRoleAssignments = field.get("ageRoleAssignments");
+            if (isDobField(field) && ageRoleAssignments != null && ageRoleAssignments.isArray()) {
+                for (JsonNode rule : ageRoleAssignments) {
+                    collectRoleCodes(rule.get("roleCodes"), codes);
+                }
+            }
+        }
+        return codes;
+    }
+
+    private void collectRoleCodes(JsonNode node, Set<String> target) {
+        if (node == null || node.isNull()) {
+            return;
+        }
+        if (node.isArray()) {
+            for (JsonNode item : node) {
+                if (item != null && !item.isNull()) {
+                    String code = item.asText("").trim();
+                    if (!code.isEmpty()) {
+                        target.add(code);
+                    }
+                }
+            }
+        } else if (node.isTextual()) {
+            String code = node.asText("").trim();
+            if (!code.isEmpty()) {
+                target.add(code);
+            }
+        }
+    }
+
     private List<PublicJobDto> buildPublicJobs(
             List<RegistrationJob> jobs,
             List<RegistrationOption> visibleOptions,
@@ -762,6 +822,13 @@ public class RegistrationFormService {
                 .toList();
         List<PublicJobDto> jobDtos = buildPublicJobs(allJobs, allOptions, true);
 
+        List<AgreementTemplateDto> agreements = esignAgreementService
+                .resolveEffectiveActiveAgreements(orgId, formId)
+                .stream()
+                .filter(a -> !"DISABLED".equalsIgnoreCase(a.getRequirementMode()))
+                .map(this::toAgreementTemplateDto)
+                .toList();
+
         return PublicFormResponseDto.builder()
                 .id(form.getId())
                 .orgId(form.getOrgId())
@@ -787,21 +854,58 @@ public class RegistrationFormService {
                 .activeWindow(contentVersion != null ? cutoffWindowEvaluator.resolveActiveWindow(contentVersion.getCutoffWindowsJson()) : null)
                 .jobs(jobDtos)
                 .options(optionDtos)
+                .agreements(agreements)
                 .availableRoles(registrationRoleService.listRolesForForm(orgId, formId))
                 .build();
     }
 
+    private static final Set<String> VALID_ENFORCEMENT_POLICIES = Set.of("STATUS_ONLY", "SOFT_WARN", "HARD_BLOCK");
+
     @Transactional
     public AgreementTemplate createAgreementVersion(UUID orgId, AdminAgreementCreateRequestDto req) {
-        int nextVersion = agreementTemplateRepository
-                .findTopByOrgIdAndTemplateKeyOrderByVersionDesc(orgId, req.getTemplateKey())
+        UUID formId = req.getFormId();
+        if (formId != null) {
+            RegistrationForm form = formRepository.findById(formId)
+                    .orElseThrow(() -> new EntityNotFoundException("Form not found: " + formId));
+            if (!form.getOrgId().equals(orgId)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Form belongs to another organization");
+            }
+        }
+
+        String templateKey = req.getTemplateKey().trim();
+        String enforcementPolicy = req.getEnforcementPolicy() != null && !req.getEnforcementPolicy().isBlank()
+                ? req.getEnforcementPolicy().trim().toUpperCase(Locale.ROOT)
+                : "STATUS_ONLY";
+        if (!VALID_ENFORCEMENT_POLICIES.contains(enforcementPolicy)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Invalid enforcementPolicy: " + req.getEnforcementPolicy());
+        }
+
+        int nextVersion = (formId != null
+                ? agreementTemplateRepository.findTopByOrgIdAndFormIdAndTemplateKeyOrderByVersionDesc(orgId, formId, templateKey)
+                : agreementTemplateRepository.findTopByOrgIdAndFormIdIsNullAndTemplateKeyOrderByVersionDesc(orgId, templateKey))
                 .map(t -> t.getVersion() + 1)
                 .orElse(1);
 
+        List<AgreementTemplate> priorActive = formId != null
+                ? agreementTemplateRepository.findByOrgIdAndFormIdAndTemplateKeyAndIsActiveTrue(orgId, formId, templateKey)
+                : agreementTemplateRepository.findByOrgIdAndFormIdIsNullAndTemplateKeyAndIsActiveTrue(orgId, templateKey);
+        for (AgreementTemplate prior : priorActive) {
+            prior.setIsActive(false);
+        }
+        if (!priorActive.isEmpty()) {
+            agreementTemplateRepository.saveAll(priorActive);
+        }
+
         String hash = esignAgreementService.sha256Hex(req.getBodyHtml());
+        JsonNode visibleToRolesJson = req.getVisibleToRoles() != null
+                ? objectMapper.valueToTree(req.getVisibleToRoles())
+                : objectMapper.createArrayNode();
+
         AgreementTemplate template = AgreementTemplate.builder()
                 .orgId(orgId)
-                .templateKey(req.getTemplateKey().trim())
+                .formId(formId)
+                .templateKey(templateKey)
                 .version(nextVersion)
                 .type(req.getType().trim())
                 .ageRule(req.getAgeRule() != null ? req.getAgeRule() : "ALL_AGES")
@@ -810,9 +914,45 @@ public class RegistrationFormService {
                 .summaryBulletsJson(req.getSummaryBulletsJson() != null ? req.getSummaryBulletsJson() : objectMapper.createArrayNode())
                 .bodyHtml(req.getBodyHtml())
                 .contentHash(hash)
+                .visibleToRolesJson(visibleToRolesJson)
+                .enforcementPolicy(enforcementPolicy)
+                .requiresResign(Boolean.TRUE.equals(req.getRequiresResign()))
                 .isActive(req.getIsActive() != null ? req.getIsActive() : true)
                 .build();
         return agreementTemplateRepository.save(template);
+    }
+
+    @Transactional(readOnly = true)
+    public List<AgreementTemplateDto> listAgreementVersionsForForm(UUID orgId, UUID formId) {
+        RegistrationForm form = formRepository.findById(formId)
+                .orElseThrow(() -> new EntityNotFoundException("Form not found: " + formId));
+        if (!form.getOrgId().equals(orgId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Form belongs to another organization");
+        }
+        return agreementTemplateRepository.findByOrgIdAndFormIdOrderByTemplateKeyAscVersionDesc(orgId, formId)
+                .stream()
+                .map(this::toAgreementTemplateDto)
+                .toList();
+    }
+
+    private AgreementTemplateDto toAgreementTemplateDto(AgreementTemplate a) {
+        return AgreementTemplateDto.builder()
+                .id(a.getId())
+                .formId(a.getFormId())
+                .templateKey(a.getTemplateKey())
+                .version(a.getVersion())
+                .type(a.getType())
+                .ageRule(a.getAgeRule())
+                .requirementMode(a.getRequirementMode())
+                .title(a.getTitle())
+                .summaryBulletsJson(a.getSummaryBulletsJson())
+                .bodyHtml(a.getBodyHtml())
+                .contentHash(a.getContentHash())
+                .visibleToRoles(registrationRoleService.extractVisibleToRoles(a.getVisibleToRolesJson()))
+                .enforcementPolicy(a.getEnforcementPolicy())
+                .requiresResign(a.getRequiresResign())
+                .isActive(a.getIsActive())
+                .build();
     }
 
     @Transactional(readOnly = true)

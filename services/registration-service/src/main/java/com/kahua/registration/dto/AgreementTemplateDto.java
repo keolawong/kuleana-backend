@@ -6,6 +6,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.List;
 import java.util.UUID;
 
 @Data
@@ -14,6 +15,7 @@ import java.util.UUID;
 @AllArgsConstructor
 public class AgreementTemplateDto {
     private UUID id;
+    private UUID formId;
     private String templateKey;
     private Integer version;
     private String type;
@@ -23,4 +25,8 @@ public class AgreementTemplateDto {
     private JsonNode summaryBulletsJson;
     private String bodyHtml;
     private String contentHash;
+    private List<String> visibleToRoles;
+    private String enforcementPolicy;
+    private Boolean requiresResign;
+    private Boolean isActive;
 }

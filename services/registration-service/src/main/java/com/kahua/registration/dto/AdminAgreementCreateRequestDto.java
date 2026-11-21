@@ -7,6 +7,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.List;
 import java.util.UUID;
 
 @Data
@@ -15,6 +16,8 @@ import java.util.UUID;
 @AllArgsConstructor
 public class AdminAgreementCreateRequestDto {
     private UUID orgId;
+
+    private UUID formId;
 
     @NotBlank
     private String templateKey;
@@ -33,6 +36,12 @@ public class AdminAgreementCreateRequestDto {
 
     @NotBlank
     private String bodyHtml;
+
+    private List<String> visibleToRoles;
+
+    private String enforcementPolicy;
+
+    private Boolean requiresResign;
 
     private Boolean isActive;
 }

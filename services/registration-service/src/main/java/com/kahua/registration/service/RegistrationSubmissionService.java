@@ -64,15 +64,13 @@ public class RegistrationSubmissionService {
         RegistrationRoleService.ResolvedRolesResult resolved =
                 registrationRoleService.resolveActiveRoles(form, currentUserId, req.getLinkCode());
 
-        ConditionalLogicEvaluator.EvaluationResult eval = conditionalLogicEvaluator.evaluateAndSanitize(
-                version.getSchemaJson(),
-                version.getLogicRulesJson(),
-                version.getConfigJson(),
-                form.getEventTimezone(),
+        ConvergedEvaluationResult conv = evaluateWithRoleConvergence(
+                form,
+                version,
                 req.getParticipantProfile(),
                 req.getAnswers(),
-                false,
-                resolved.activeRoles());
+                resolved.activeRoles(),
+                false);
 
         String participantKey = resolveParticipantKey(req.getParticipantKey(), currentUserId, req.getParticipantProfile());
 
@@ -83,12 +81,12 @@ public class RegistrationSubmissionService {
                 .accountUserId(currentUserId)
                 .participantKey(participantKey)
                 .participantProfileJson(req.getParticipantProfile() != null ? req.getParticipantProfile() : objectMapper.createObjectNode())
-                .answersJson(eval.sanitizedAnswers())
+                .answersJson(conv.eval().sanitizedAnswers())
                 .adminFieldsJson(objectMapper.createObjectNode())
                 .appliedWindowId(activeWindow != null ? activeWindow.getWindowId() : null)
                 .feeSnapshotJson(activeWindow != null && activeWindow.getFeeTier() != null
                         ? activeWindow.getFeeTier() : objectMapper.createObjectNode())
-                .activeRolesJson(objectMapper.valueToTree(resolved.activeRoles()))
+                .activeRolesJson(objectMapper.valueToTree(conv.finalActiveRoles()))
                 .appliedLinkCode(resolved.appliedLinkCode())
                 .paymentStatus(PaymentStatus.NOT_REQUIRED)
                 .syncStatus(SyncStatus.PENDING)
@@ -186,25 +184,20 @@ public class RegistrationSubmissionService {
         RegistrationRoleService.ResolvedRolesResult resolved =
                 registrationRoleService.resolveActiveRoles(form, submission.getAccountUserId(), effectiveLinkCode);
 
-        ConditionalLogicEvaluator.EvaluationResult eval = conditionalLogicEvaluator.evaluateAndSanitize(
-                version.getSchemaJson(),
-                version.getLogicRulesJson(),
-                version.getConfigJson(),
-                form.getEventTimezone(),
+        ConvergedEvaluationResult conv = evaluateWithRoleConvergence(
+                form,
+                version,
                 submission.getParticipantProfileJson(),
                 req.getAnswers() != null ? req.getAnswers() : submission.getAnswersJson(),
-                true,
-                resolved.activeRoles());
+                resolved.activeRoles(),
+                true);
 
-        Set<String> questionRoleCodes = extractQuestionAssignedRoles(
-                form, version, eval.sanitizedAnswers(), submission.getParticipantProfileJson());
-        List<String> grantedQuestionRoles = registrationRoleService.grantQuestionAssignedRoles(
-                form, submission.getAccountUserId(), questionRoleCodes);
-        Set<String> mergedRoles = new LinkedHashSet<>(resolved.activeRoles());
-        mergedRoles.addAll(grantedQuestionRoles);
-        List<String> finalActiveRoles = List.copyOf(mergedRoles);
+        registrationRoleService.syncQuestionAssignedRoles(
+                form, submission.getAccountUserId(), conv.earnedQuestionRoles());
 
-        submission.setAnswersJson(eval.sanitizedAnswers());
+        List<String> finalActiveRoles = conv.finalActiveRoles();
+
+        submission.setAnswersJson(conv.eval().sanitizedAnswers());
         submission.setAppliedWindowId(activeWindow != null ? activeWindow.getWindowId() : null);
         submission.setFeeSnapshotJson(activeWindow != null && activeWindow.getFeeTier() != null
                 ? activeWindow.getFeeTier() : objectMapper.createObjectNode());
@@ -228,7 +221,7 @@ public class RegistrationSubmissionService {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                         "Option is not available for your registration role: " + option.getLabel());
             }
-            validateJobAgeLimits(option, eval.sanitizedAnswers(), version, form);
+            validateJobAgeLimits(option, conv.eval().sanitizedAnswers(), submission.getParticipantProfileJson(), version, form);
             if (allowedOptionIds != null
                     && !allowedOptionIds.contains(option.getId().toString())
                     && (option.getExternalRefId() == null || !allowedOptionIds.contains(option.getExternalRefId()))) {
@@ -259,6 +252,7 @@ public class RegistrationSubmissionService {
                 version.getConfigJson(),
                 form.getEventTimezone(),
                 submission.getParticipantProfileJson(),
+                conv.finalActiveRoles(),
                 req.getSignedAgreements(),
                 ipAddress,
                 userAgent);
@@ -282,6 +276,16 @@ public class RegistrationSubmissionService {
             UUID submissionId,
             String currentUserId,
             SubmissionDraftRequestDto req) {
+        return updateSubmission(submissionId, currentUserId, req, null, null);
+    }
+
+    @Transactional
+    public PublicSubmissionResponseDto updateSubmission(
+            UUID submissionId,
+            String currentUserId,
+            SubmissionDraftRequestDto req,
+            String ipAddress,
+            String userAgent) {
 
         rejectProtectedFields(req.getUnknownFields());
 
@@ -309,20 +313,32 @@ public class RegistrationSubmissionService {
         RegistrationRoleService.ResolvedRolesResult resolved =
                 registrationRoleService.resolveActiveRoles(form, currentUserId, effectiveLinkCode);
 
-        ConditionalLogicEvaluator.EvaluationResult eval = conditionalLogicEvaluator.evaluateAndSanitize(
-                version.getSchemaJson(),
-                version.getLogicRulesJson(),
-                version.getConfigJson(),
-                form.getEventTimezone(),
+        boolean enforceRequired = submission.getStatus() != SubmissionStatus.DRAFT;
+        ConvergedEvaluationResult conv = evaluateWithRoleConvergence(
+                form,
+                version,
                 submission.getParticipantProfileJson(),
                 req.getAnswers() != null ? req.getAnswers() : submission.getAnswersJson(),
-                submission.getStatus() != SubmissionStatus.DRAFT,
-                resolved.activeRoles());
+                resolved.activeRoles(),
+                enforceRequired);
 
-        submission.setAnswersJson(eval.sanitizedAnswers());
-        submission.setActiveRolesJson(objectMapper.valueToTree(resolved.activeRoles()));
+        registrationRoleService.syncQuestionAssignedRoles(form, currentUserId, conv.earnedQuestionRoles());
+
+        submission.setAnswersJson(conv.eval().sanitizedAnswers());
+        submission.setActiveRolesJson(objectMapper.valueToTree(conv.finalActiveRoles()));
         submission.setAppliedLinkCode(resolved.appliedLinkCode());
         RegistrationSubmission saved = submissionRepository.save(submission);
+
+        if (req.getSignedAgreements() != null && !req.getSignedAgreements().isEmpty()) {
+            esignAgreementService.persistAdditionalSignatures(
+                    saved,
+                    version.getConfigJson(),
+                    form.getEventTimezone(),
+                    saved.getParticipantProfileJson(),
+                    req.getSignedAgreements(),
+                    ipAddress,
+                    userAgent);
+        }
 
         if (saved.getStatus() != SubmissionStatus.DRAFT) {
             writeAuditLog(saved.getOrgId(), saved.getId(), currentUserId, "UPDATE", before, objectMapper.valueToTree(toPublicDto(saved)));
@@ -361,11 +377,18 @@ public class RegistrationSubmissionService {
         }
         RegistrationRoleService.ResolvedRolesResult resolved =
                 registrationRoleService.resolveActiveRoles(form, currentUserId, submission.getAppliedLinkCode());
-        if (!registrationRoleService.isOptionVisibleToRoles(newOption, resolved.activeRoles())) {
+        ConvergedEvaluationResult conv = evaluateWithRoleConvergence(
+                form,
+                version,
+                submission.getParticipantProfileJson(),
+                submission.getAnswersJson(),
+                resolved.activeRoles(),
+                false);
+        if (!registrationRoleService.isOptionVisibleToRoles(newOption, conv.finalActiveRoles())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "New option is not available for your registration role: " + newOption.getLabel());
         }
-        validateJobAgeLimits(newOption, submission.getAnswersJson(), version, form);
+        validateJobAgeLimits(newOption, submission.getAnswersJson(), submission.getParticipantProfileJson(), version, form);
 
         int reserved = optionRepository.reserveCapacity(newOption.getId());
         if (reserved == 0) {
@@ -587,6 +610,8 @@ public class RegistrationSubmissionService {
     }
 
     private PublicSubmissionResponseDto toPublicDto(RegistrationSubmission s) {
+        List<SignedAgreement> signed = signedAgreementRepository.findBySubmissionId(s.getId());
+        EsignAgreementService.WaiverSummary waiverSummary = esignAgreementService.computeWaiverSummary(s, signed);
         return PublicSubmissionResponseDto.builder()
                 .id(s.getId())
                 .orgId(s.getOrgId())
@@ -606,7 +631,9 @@ public class RegistrationSubmissionService {
                 .activeRoles(registrationRoleService.extractVisibleToRoles(s.getActiveRolesJson()))
                 .appliedLinkCode(s.getAppliedLinkCode())
                 .selections(mapSelections(s.getId()))
-                .signedAgreements(mapAgreements(s.getId()))
+                .signedAgreements(mapAgreements(signed))
+                .waiverStatus(waiverSummary.waiverStatus())
+                .enforcementPolicy(waiverSummary.enforcementPolicy())
                 .createdAtUtc(s.getCreatedAtUtc())
                 .updatedAtUtc(s.getUpdatedAtUtc())
                 .submittedAtUtc(s.getSubmittedAtUtc())
@@ -615,6 +642,8 @@ public class RegistrationSubmissionService {
     }
 
     private AdminSubmissionResponseDto toAdminDto(RegistrationSubmission s) {
+        List<SignedAgreement> signed = signedAgreementRepository.findBySubmissionId(s.getId());
+        EsignAgreementService.WaiverSummary waiverSummary = esignAgreementService.computeWaiverSummary(s, signed);
         return AdminSubmissionResponseDto.builder()
                 .id(s.getId())
                 .orgId(s.getOrgId())
@@ -634,7 +663,9 @@ public class RegistrationSubmissionService {
                 .activeRoles(registrationRoleService.extractVisibleToRoles(s.getActiveRolesJson()))
                 .appliedLinkCode(s.getAppliedLinkCode())
                 .selections(mapSelections(s.getId()))
-                .signedAgreements(mapAgreements(s.getId()))
+                .signedAgreements(mapAgreements(signed))
+                .waiverStatus(waiverSummary.waiverStatus())
+                .enforcementPolicy(waiverSummary.enforcementPolicy())
                 .createdAtUtc(s.getCreatedAtUtc())
                 .updatedAtUtc(s.getUpdatedAtUtc())
                 .submittedAtUtc(s.getSubmittedAtUtc())
@@ -654,11 +685,66 @@ public class RegistrationSubmissionService {
                 .toList();
     }
 
+    private record ConvergedEvaluationResult(
+            ConditionalLogicEvaluator.EvaluationResult eval,
+            List<String> finalActiveRoles,
+            List<String> earnedQuestionRoles) {}
+
+    private ConvergedEvaluationResult evaluateWithRoleConvergence(
+            RegistrationForm form,
+            RegistrationFormVersion version,
+            JsonNode participantProfileJson,
+            JsonNode rawAnswers,
+            List<String> baseRoles,
+            boolean enforceRequired) {
+        Set<String> currentRoles = new LinkedHashSet<>(baseRoles != null ? baseRoles : List.of());
+        List<String> earnedQuestionRoles = List.of();
+        ConditionalLogicEvaluator.EvaluationResult eval = null;
+
+        for (int i = 0; i < 10; i++) {
+            eval = conditionalLogicEvaluator.evaluateAndSanitize(
+                    version.getSchemaJson(),
+                    version.getLogicRulesJson(),
+                    version.getConfigJson(),
+                    form.getEventTimezone(),
+                    participantProfileJson,
+                    rawAnswers,
+                    false,
+                    currentRoles);
+
+            Set<String> candidateCodes = extractQuestionAssignedRoles(
+                    form, version, eval.sanitizedAnswers(), participantProfileJson, eval.visibleFieldIds());
+            earnedQuestionRoles = registrationRoleService.resolveValidRoleCodes(form, candidateCodes);
+
+            Set<String> nextRoles = new LinkedHashSet<>(baseRoles != null ? baseRoles : List.of());
+            nextRoles.addAll(earnedQuestionRoles);
+            if (nextRoles.equals(currentRoles)) {
+                break;
+            }
+            currentRoles = nextRoles;
+        }
+
+        if (enforceRequired) {
+            eval = conditionalLogicEvaluator.evaluateAndSanitize(
+                    version.getSchemaJson(),
+                    version.getLogicRulesJson(),
+                    version.getConfigJson(),
+                    form.getEventTimezone(),
+                    participantProfileJson,
+                    rawAnswers,
+                    true,
+                    currentRoles);
+        }
+
+        return new ConvergedEvaluationResult(eval, List.copyOf(currentRoles), earnedQuestionRoles);
+    }
+
     private Set<String> extractQuestionAssignedRoles(
             RegistrationForm form,
             RegistrationFormVersion version,
             JsonNode answersJson,
-            JsonNode participantProfileJson) {
+            JsonNode participantProfileJson,
+            Set<String> visibleFieldIds) {
         JsonNode schemaJson = version.getSchemaJson();
         if (schemaJson == null || !schemaJson.isObject()) {
             return Set.of();
@@ -671,15 +757,27 @@ public class RegistrationSubmissionService {
         for (JsonNode field : fieldsNode) {
             String type = field.path("type").asText("").trim().toLowerCase(Locale.ROOT);
             String fieldId = field.path("id").asText("").trim();
+            if (fieldId.isEmpty() || (visibleFieldIds != null && !visibleFieldIds.contains(fieldId))) {
+                continue;
+            }
 
             JsonNode roleAssignments = field.get("roleAssignments");
             if (CHOICE_FIELD_TYPES.contains(type) && roleAssignments != null && !roleAssignments.isNull()
-                    && !fieldId.isEmpty() && answersJson != null && answersJson.hasNonNull(fieldId)) {
+                    && answersJson != null && answersJson.hasNonNull(fieldId)) {
                 List<String> selectedValues = extractAnswerValues(answersJson.get(fieldId));
                 if (!selectedValues.isEmpty()) {
                     if (roleAssignments.isObject()) {
                         for (String val : selectedValues) {
-                            collectRoleCodes(roleAssignments.get(val), roleCodes);
+                            JsonNode mapped = roleAssignments.get(val);
+                            if (mapped == null && ("true".equalsIgnoreCase(val) || "yes".equalsIgnoreCase(val))) {
+                                for (Map.Entry<String, JsonNode> entry : roleAssignments.properties()) {
+                                    if (entry.getKey().equalsIgnoreCase(val)) {
+                                        mapped = entry.getValue();
+                                        break;
+                                    }
+                                }
+                            }
+                            collectRoleCodes(mapped, roleCodes);
                         }
                     } else if (roleAssignments.isArray()) {
                         Set<String> selectedSet = new HashSet<>(selectedValues);
@@ -778,6 +876,9 @@ public class RegistrationSubmissionService {
         if (answerNode == null || answerNode.isNull()) {
             return List.of();
         }
+        if (answerNode.isBoolean()) {
+            return answerNode.asBoolean() ? List.of("true", "yes") : List.of("false", "no");
+        }
         List<String> values = new ArrayList<>();
         if (answerNode.isArray()) {
             for (JsonNode item : answerNode) {
@@ -821,6 +922,7 @@ public class RegistrationSubmissionService {
     private void validateJobAgeLimits(
             RegistrationOption option,
             JsonNode answersJson,
+            JsonNode participantProfileJson,
             RegistrationFormVersion version,
             RegistrationForm form) {
         RegistrationJob job = option.getJob();
@@ -828,6 +930,17 @@ public class RegistrationSubmissionService {
             return;
         }
         LocalDate dob = extractDobFromAnswers(version.getSchemaJson(), answersJson);
+        if (dob == null && participantProfileJson != null && participantProfileJson.isObject()) {
+            for (String key : List.of("dateOfBirth", "dob")) {
+                if (participantProfileJson.hasNonNull(key)) {
+                    String text = participantProfileJson.get(key).asText("").trim();
+                    if (!text.isEmpty()) {
+                        dob = parseDob(text);
+                        break;
+                    }
+                }
+            }
+        }
         if (dob == null) {
             return;
         }
@@ -893,22 +1006,29 @@ public class RegistrationSubmissionService {
         }
     }
 
-    private List<SignedAgreementResponseDto> mapAgreements(UUID submissionId) {
-        return signedAgreementRepository.findBySubmissionId(submissionId).stream()
-                .map(sa -> SignedAgreementResponseDto.builder()
-                        .id(sa.getId())
-                        .templateVersionId(sa.getTemplateVersion().getId())
-                        .participantId(sa.getParticipantId())
-                        .participantName(sa.getParticipantName())
-                        .isMinor(sa.getIsMinor())
-                        .esignConsentAccepted(sa.getEsignConsentAccepted())
-                        .minorAssentName(sa.getMinorAssentName())
-                        .minorAssentAtUtc(sa.getMinorAssentAtUtc())
-                        .signerName(sa.getSignerName())
-                        .signerRelationship(sa.getSignerRelationship())
-                        .snapshotHash(sa.getSnapshotHash())
-                        .signedAtUtc(sa.getSignedAtUtc())
-                        .build())
+    private List<SignedAgreementResponseDto> mapAgreements(List<SignedAgreement> signed) {
+        return signed.stream()
+                .map(sa -> {
+                    AgreementTemplate tv = sa.getTemplateVersion();
+                    return SignedAgreementResponseDto.builder()
+                            .id(sa.getId())
+                            .templateVersionId(tv.getId())
+                            .templateKey(tv.getTemplateKey())
+                            .templateVersion(tv.getVersion())
+                            .templateType(tv.getType())
+                            .templateTitle(tv.getTitle())
+                            .participantId(sa.getParticipantId())
+                            .participantName(sa.getParticipantName())
+                            .isMinor(sa.getIsMinor())
+                            .esignConsentAccepted(sa.getEsignConsentAccepted())
+                            .minorAssentName(sa.getMinorAssentName())
+                            .minorAssentAtUtc(sa.getMinorAssentAtUtc())
+                            .signerName(sa.getSignerName())
+                            .signerRelationship(sa.getSignerRelationship())
+                            .snapshotHash(sa.getSnapshotHash())
+                            .signedAtUtc(sa.getSignedAtUtc())
+                            .build();
+                })
                 .toList();
     }
 }
