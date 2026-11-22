@@ -619,6 +619,7 @@ public class RegistrationSubmissionService {
                 .formVersionId(s.getFormVersion().getId())
                 .formSlug(s.getForm().getSlug())
                 .formTitle(s.getForm().getTitle())
+                .formMode(s.getForm().getFormMode())
                 .accountUserId(s.getAccountUserId())
                 .participantKey(s.getParticipantKey())
                 .participantProfileJson(s.getParticipantProfileJson())

@@ -1,6 +1,7 @@
 package com.kahua.registration.dto;
 
 import tools.jackson.databind.JsonNode;
+import com.kahua.registration.entity.FormMode;
 import com.kahua.registration.entity.PaymentStatus;
 import com.kahua.registration.entity.SubmissionStatus;
 import lombok.AllArgsConstructor;
@@ -23,6 +24,7 @@ public class PublicSubmissionResponseDto {
     private UUID formVersionId;
     private String formSlug;
     private String formTitle;
+    private FormMode formMode;
     private String accountUserId;
     private String participantKey;
     private JsonNode participantProfileJson;

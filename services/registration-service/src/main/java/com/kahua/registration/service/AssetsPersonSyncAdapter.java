@@ -1,6 +1,7 @@
 package com.kahua.registration.service;
 
 import tools.jackson.databind.JsonNode;
+import com.kahua.registration.entity.FormMode;
 import com.kahua.registration.entity.RegistrationOutbox;
 import com.kahua.registration.entity.RegistrationSubmission;
 import com.kahua.registration.entity.RegistrationSubmissionSelection;
@@ -34,6 +35,12 @@ public class AssetsPersonSyncAdapter {
     public void syncSubmission(RegistrationOutbox outbox) {
         RegistrationSubmission submission = submissionRepository.findById(outbox.getSubmissionId())
                 .orElseThrow(() -> new IllegalStateException("Submission not found for outbox: " + outbox.getSubmissionId()));
+
+        FormMode formMode = submission.getForm() != null ? submission.getForm().getFormMode() : null;
+        if (formMode == FormMode.COMPETITION_CATEGORIES || formMode == FormMode.GENERAL_EVENT) {
+            log.info("Skipping assets-service volunteer sync for submission {} (formMode={})", submission.getId(), formMode);
+            return;
+        }
 
         List<RegistrationSubmissionSelection> activeSelections = selectionRepository
                 .findBySubmissionIdAndStatus(submission.getId(), SelectionStatus.ACTIVE);
