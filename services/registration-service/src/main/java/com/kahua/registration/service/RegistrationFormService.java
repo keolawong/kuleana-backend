@@ -798,6 +798,11 @@ public class RegistrationFormService {
     }
 
     @Transactional(readOnly = true)
+    public List<RegistrationForm> listAllForms() {
+        return formRepository.findAllByOrderByCreatedAtUtcDesc();
+    }
+
+    @Transactional(readOnly = true)
     public PublicFormResponseDto getAdminFormDetail(UUID orgId, UUID formId) {
         RegistrationForm form = formRepository.findById(formId)
                 .orElseThrow(() -> new EntityNotFoundException("Form not found: " + formId));

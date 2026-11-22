@@ -832,13 +832,89 @@ class RegistrationIntegrationTest {
                 .andExpect(jsonPath("$.detailsHtml", not(containsString("<script>"))));
     }
 
+    @Test
+    void adminListForms_enforcesMultiOrgIsolationAndSuperadminAllScope() throws Exception {
+        UUID orgA = UUID.randomUUID();
+        UUID orgB = UUID.randomUUID();
+        UUID unauthorizedOrg = UUID.randomUUID();
+
+        RegistrationForm formA = formRepository.save(RegistrationForm.builder()
+                .orgId(orgA)
+                .slug("org-a-form-" + UUID.randomUUID())
+                .title("Org A Form")
+                .formMode(FormMode.SHIFTS_AND_ROLES)
+                .eventTimezone("America/Denver")
+                .isActive(true)
+                .build());
+
+        RegistrationForm formB = formRepository.save(RegistrationForm.builder()
+                .orgId(orgB)
+                .slug("org-b-form-" + UUID.randomUUID())
+                .title("Org B Form")
+                .formMode(FormMode.SHIFTS_AND_ROLES)
+                .eventTimezone("America/Denver")
+                .isActive(true)
+                .build());
+
+        String multiOrgAdminToken = buildJwt("multi-admin@example.com", "ADMIN", orgA + "," + orgB);
+        String superAdminToken = buildJwt("superadmin@example.com", "SUPERADMIN", "");
+
+        // Non-superadmin multi-org user with X-Org-Id: orgA -> only orgA forms
+        mockMvc.perform(get("/api/registration/admin/forms")
+                        .header("Authorization", multiOrgAdminToken)
+                        .header("X-Org-Id", orgA.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", hasItem(formA.getId().toString())))
+                .andExpect(jsonPath("$[*].id", not(hasItem(formB.getId().toString()))));
+
+        // Non-superadmin multi-org user with X-Org-Id: orgB -> only orgB forms
+        mockMvc.perform(get("/api/registration/admin/forms")
+                        .header("Authorization", multiOrgAdminToken)
+                        .header("X-Org-Id", orgB.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", hasItem(formB.getId().toString())))
+                .andExpect(jsonPath("$[*].id", not(hasItem(formA.getId().toString()))));
+
+        // Non-superadmin multi-org user with unauthorized org -> 403
+        mockMvc.perform(get("/api/registration/admin/forms")
+                        .header("Authorization", multiOrgAdminToken)
+                        .header("X-Org-Id", unauthorizedOrg.toString()))
+                .andExpect(status().isForbidden());
+
+        // Non-superadmin multi-org user with X-Org-Id: all -> 403
+        mockMvc.perform(get("/api/registration/admin/forms")
+                        .header("Authorization", multiOrgAdminToken)
+                        .header("X-Org-Id", "all"))
+                .andExpect(status().isForbidden());
+
+        // SUPERADMIN with X-Org-Id: all -> 200 with forms from all orgs
+        mockMvc.perform(get("/api/registration/admin/forms")
+                        .header("Authorization", superAdminToken)
+                        .header("X-Org-Id", "all"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", hasItem(formA.getId().toString())))
+                .andExpect(jsonPath("$[*].id", hasItem(formB.getId().toString())));
+
+        // SUPERADMIN with X-Org-Id: orgA -> 200 with only orgA forms
+        mockMvc.perform(get("/api/registration/admin/forms")
+                        .header("Authorization", superAdminToken)
+                        .header("X-Org-Id", orgA.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", hasItem(formA.getId().toString())))
+                .andExpect(jsonPath("$[*].id", not(hasItem(formB.getId().toString()))));
+    }
+
     private String buildJwt(String username, String roles, UUID orgId) {
+        return buildJwt(username, roles, orgId.toString());
+    }
+
+    private String buildJwt(String username, String roles, String orgIds) {
         long now = System.currentTimeMillis();
         Key key = Keys.hmacShaKeyFor("your-256-bit-secret-your-256-bit-secret".getBytes());
         return "Bearer " + Jwts.builder()
                 .setSubject(username)
                 .claim("roles", roles)
-                .claim("orgIds", orgId.toString())
+                .claim("orgIds", orgIds)
                 .setIssuedAt(new Date(now))
                 .setExpiration(new Date(now + 3600000))
                 .signWith(key, SignatureAlgorithm.HS256)

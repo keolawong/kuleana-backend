@@ -12,4 +12,5 @@ public interface RegistrationFormRepository extends JpaRepository<RegistrationFo
     Optional<RegistrationForm> findBySlug(String slug);
     Optional<RegistrationForm> findByOrgIdAndSlug(UUID orgId, String slug);
     List<RegistrationForm> findByOrgIdOrderByCreatedAtUtcDesc(UUID orgId);
+    List<RegistrationForm> findAllByOrderByCreatedAtUtcDesc();
 }

@@ -37,7 +37,10 @@ public class AdminRegistrationController {
     public ResponseEntity<List<RegistrationForm>> listForms(
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             Authentication auth) {
-        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        if (orgId == null) {
+            return ResponseEntity.ok(formService.listAllForms());
+        }
         return ResponseEntity.ok(formService.listFormsByOrg(orgId));
     }
 
