@@ -1,7 +1,11 @@
 package com.kahua.registration.entity;
 
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.util.UUID;
 
@@ -46,8 +50,18 @@ public class RegistrationJob {
     @Column(name = "max_age")
     private Integer maxAge;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "ranks_json", nullable = false)
+    private JsonNode ranksJson;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "rank_classes_json", nullable = false)
+    private JsonNode rankClassesJson;
+
     @PrePersist
     protected void onCreate() {
         if (sortOrder == null) sortOrder = 0;
+        if (ranksJson == null) ranksJson = JsonNodeFactory.instance.arrayNode();
+        if (rankClassesJson == null) rankClassesJson = JsonNodeFactory.instance.arrayNode();
     }
 }

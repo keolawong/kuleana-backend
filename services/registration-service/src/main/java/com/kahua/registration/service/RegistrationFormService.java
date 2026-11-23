@@ -22,6 +22,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -440,6 +441,8 @@ public class RegistrationFormService {
             RegistrationFormVersion version,
             List<AdminJobCreateRequestDto> jobDtos,
             List<AdminOptionCreateRequestDto> optionDtos) {
+        FormMode formMode = version.getForm() != null ? version.getForm().getFormMode() : null;
+        boolean isTournamentMode = formMode == FormMode.COMPETITION_CATEGORIES;
         Map<UUID, RegistrationJob> jobByInputId = new HashMap<>();
         List<RegistrationOption> optionsToSave = new ArrayList<>();
 
@@ -449,6 +452,18 @@ public class RegistrationFormService {
                 if (jobDto.getMinAge() != null && jobDto.getMaxAge() != null && jobDto.getMinAge() > jobDto.getMaxAge()) {
                     throw new IllegalArgumentException(
                             "Job '" + jobDto.getTitle() + "' minAge cannot be greater than maxAge");
+                }
+                List<String> normalizedRanks = normalizeStringList(jobDto.getRanks());
+                List<String> normalizedRankClasses = normalizeStringList(jobDto.getRankClasses());
+                if (isTournamentMode) {
+                    if (normalizedRanks.isEmpty()) {
+                        throw new IllegalArgumentException(
+                                "Event '" + jobDto.getTitle() + "' must include at least one rank.");
+                    }
+                    if (normalizedRankClasses.isEmpty()) {
+                        throw new IllegalArgumentException(
+                                "Event '" + jobDto.getTitle() + "' must include at least one rank class.");
+                    }
                 }
                 RegistrationJob savedJob = jobRepository.save(RegistrationJob.builder()
                         .formVersion(version)
@@ -460,13 +475,23 @@ public class RegistrationFormService {
                         .externalJobRef(jobDto.getExternalJobRef())
                         .minAge(jobDto.getMinAge())
                         .maxAge(jobDto.getMaxAge())
+                        .ranksJson(objectMapper.valueToTree(normalizedRanks))
+                        .rankClassesJson(objectMapper.valueToTree(normalizedRankClasses))
                         .build());
                 if (jobDto.getId() != null) {
                     jobByInputId.put(jobDto.getId(), savedJob);
                 }
                 if (jobDto.getShifts() != null && !jobDto.getShifts().isEmpty()) {
                     for (int j = 0; j < jobDto.getShifts().size(); j++) {
-                        optionsToSave.add(buildOptionEntity(version, savedJob, jobDto.getShifts().get(j), j));
+                        AdminOptionCreateRequestDto childDto = jobDto.getShifts().get(j);
+                        if (isTournamentMode) {
+                            validateDivisionAgainstEvent(
+                                    jobDto.getTitle(),
+                                    normalizedRanks,
+                                    normalizedRankClasses,
+                                    childDto);
+                        }
+                        optionsToSave.add(buildOptionEntity(version, savedJob, childDto, j));
                     }
                 }
             }
@@ -731,6 +756,8 @@ public class RegistrationFormService {
                     .sortOrder(job.getSortOrder())
                     .minAge(job.getMinAge())
                     .maxAge(job.getMaxAge())
+                    .ranks(extractStringList(job.getRanksJson()))
+                    .rankClasses(extractStringList(job.getRankClassesJson()))
                     .shifts(shifts)
                     .build());
         }
@@ -747,6 +774,8 @@ public class RegistrationFormService {
         String startTime = firstNonBlank(textOrNull(meta, "startTime"), textOrNull(meta, "start_time"));
         String endTime = firstNonBlank(textOrNull(meta, "endTime"), textOrNull(meta, "end_time"));
         Integer feeCents = intOrNull(meta, "feeCents", "fee_cents");
+        Integer minAge = intOrNull(meta, "minAge", "min_age");
+        Integer maxAge = intOrNull(meta, "maxAge", "max_age");
         Integer spotsRemaining = opt.getMaxCapacity() != null
                 ? Math.max(0, opt.getMaxCapacity() - opt.getReservedCount())
                 : null;
@@ -769,7 +798,82 @@ public class RegistrationFormService {
                 .maxCapacity(opt.getMaxCapacity())
                 .reservedCount(opt.getReservedCount())
                 .spotsRemaining(spotsRemaining)
+                .minAge(minAge)
+                .maxAge(maxAge)
                 .build();
+    }
+
+    private List<String> normalizeStringList(List<String> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (String item : raw) {
+            if (item != null && !item.isBlank()) {
+                seen.add(item.trim());
+            }
+        }
+        return List.copyOf(seen);
+    }
+
+    private List<String> extractStringList(JsonNode node) {
+        if (node == null || !node.isArray() || node.isEmpty()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (JsonNode item : node) {
+            if (item != null && item.isString() && !item.asString().isBlank()) {
+                out.add(item.asString().trim());
+            }
+        }
+        return out;
+    }
+
+    private void validateDivisionAgainstEvent(
+            String eventTitle,
+            List<String> eventRanks,
+            List<String> eventRankClasses,
+            AdminOptionCreateRequestDto divisionDto) {
+        JsonNode meta = divisionDto.getMetadataJson();
+        if (meta == null || !meta.isObject()) {
+            return;
+        }
+        Integer minAge = intOrNull(meta, "minAge", "min_age");
+        Integer maxAge = intOrNull(meta, "maxAge", "max_age");
+        if (minAge != null && maxAge != null && minAge > maxAge) {
+            throw new IllegalArgumentException(
+                    "Division '" + divisionDto.getLabel() + "' minAge cannot be greater than maxAge.");
+        }
+
+        Set<String> allowedRanks = eventRanks.stream()
+                .map(r -> r.toLowerCase(Locale.ROOT))
+                .collect(Collectors.toSet());
+        if (meta.has("ranks") && meta.get("ranks").isArray()) {
+            for (JsonNode rankNode : meta.get("ranks")) {
+                String r = rankNode.asString("").trim();
+                if (!r.isEmpty() && !allowedRanks.contains(r.toLowerCase(Locale.ROOT))) {
+                    throw new IllegalArgumentException(
+                            "Division '" + divisionDto.getLabel() + "' rank '" + r
+                                    + "' is not configured on event '" + eventTitle + "'.");
+                }
+            }
+        }
+        String singleRank = textOrNull(meta, "rank");
+        if (singleRank != null && !allowedRanks.contains(singleRank.toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException(
+                    "Division '" + divisionDto.getLabel() + "' rank '" + singleRank
+                            + "' is not configured on event '" + eventTitle + "'.");
+        }
+
+        Set<String> allowedRankClasses = eventRankClasses.stream()
+                .map(rc -> rc.toLowerCase(Locale.ROOT))
+                .collect(Collectors.toSet());
+        String rankClass = textOrNull(meta, "rankClass");
+        if (rankClass != null && !allowedRankClasses.contains(rankClass.toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException(
+                    "Division '" + divisionDto.getLabel() + "' rankClass '" + rankClass
+                            + "' is not configured on event '" + eventTitle + "'.");
+        }
     }
 
     private String textOrNull(JsonNode node, String field) {

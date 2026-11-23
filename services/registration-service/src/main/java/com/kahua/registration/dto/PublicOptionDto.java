@@ -33,4 +33,6 @@ public class PublicOptionDto {
     private Integer maxCapacity;
     private Integer reservedCount;
     private Integer spotsRemaining;
+    private Integer minAge;
+    private Integer maxAge;
 }

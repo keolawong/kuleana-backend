@@ -27,6 +27,8 @@ public class AdminJobCreateRequestDto {
     private String externalJobRef;
     private Integer minAge;
     private Integer maxAge;
+    private List<String> ranks;
+    private List<String> rankClasses;
 
     @Valid
     private List<AdminOptionCreateRequestDto> shifts;
