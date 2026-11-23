@@ -48,7 +48,7 @@ class TournamentEventDivisionIntegrationTest {
     }
 
     @Test
-    void tournamentEventParentAndDivisionChildWithOptionalCriteriaRoundTrips() throws Exception {
+    void tournamentEventRankCategoriesAndDivisionChildWithOptionalCriteriaRoundTrips() throws Exception {
         UUID formId = createTournamentForm("tkd-open-2026", "TKD Open 2026");
 
         String savePayload = """
@@ -61,8 +61,10 @@ class TournamentEventDivisionIntegrationTest {
                 {
                   "title": "Sparring",
                   "description": "Olympic-style sparring",
-                  "ranks": ["White", "Yellow", "Green", "Blue", "Red", "Black"],
-                  "rankClasses": ["Novice", "Intermediate", "World Class"],
+                  "rankCategories": [
+                    { "name": "Color Belt", "ranks": ["White", "Yellow", "Green", "Blue", "Red"] },
+                    { "name": "Black Belt", "ranks": ["1st Dan", "2nd Dan"] }
+                  ],
                   "shifts": [
                     {
                       "optionType": "GENERAL",
@@ -72,8 +74,8 @@ class TournamentEventDivisionIntegrationTest {
                         "weight": "-37 kg",
                         "minAge": 12,
                         "maxAge": 14,
-                        "ranks": ["Red", "Black"],
-                        "rankClass": "World Class",
+                        "rankCategory": "Black Belt",
+                        "ranks": ["1st Dan", "2nd Dan"],
                         "height": "145-160 cm",
                         "hoguSize": "#2",
                         "pss": "Daedo"
@@ -98,14 +100,18 @@ class TournamentEventDivisionIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.jobs", hasSize(1)))
                 .andExpect(jsonPath("$.jobs[0].title", is("Sparring")))
-                .andExpect(jsonPath("$.jobs[0].ranks", contains("White", "Yellow", "Green", "Blue", "Red", "Black")))
-                .andExpect(jsonPath("$.jobs[0].rankClasses", contains("Novice", "Intermediate", "World Class")))
+                .andExpect(jsonPath("$.jobs[0].rankCategories", hasSize(2)))
+                .andExpect(jsonPath("$.jobs[0].rankCategories[0].name", is("Color Belt")))
+                .andExpect(jsonPath("$.jobs[0].rankCategories[0].ranks", contains("White", "Yellow", "Green", "Blue", "Red")))
+                .andExpect(jsonPath("$.jobs[0].rankCategories[1].name", is("Black Belt")))
+                .andExpect(jsonPath("$.jobs[0].rankCategories[1].ranks", contains("1st Dan", "2nd Dan")))
                 .andExpect(jsonPath("$.jobs[0].shifts", hasSize(2)))
                 .andExpect(jsonPath("$.jobs[0].shifts[0].label", is("Cadet Fin")))
                 .andExpect(jsonPath("$.jobs[0].shifts[0].minAge", is(12)))
                 .andExpect(jsonPath("$.jobs[0].shifts[0].maxAge", is(14)))
                 .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.weight", is("-37 kg")))
-                .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.rankClass", is("World Class")))
+                .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.rankCategory", is("Black Belt")))
+                .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.ranks", contains("1st Dan", "2nd Dan")))
                 .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.height", is("145-160 cm")))
                 .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.hoguSize", is("#2")))
                 .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.pss", is("Daedo")))
@@ -113,18 +119,17 @@ class TournamentEventDivisionIntegrationTest {
     }
 
     @Test
-    void tournamentEventRequiresRanksAndRankClasses() throws Exception {
+    void tournamentEventRequiresRankCategoriesWithChildRanks() throws Exception {
         UUID formId = createTournamentForm("tkd-missing-ranks", "TKD Missing Ranks");
 
-        String missingRanksPayload = """
+        String missingCategoriesPayload = """
             {
               "title": "TKD Missing Ranks",
               "publish": false,
               "jobs": [
                 {
                   "title": "Poomsae",
-                  "ranks": [],
-                  "rankClasses": ["World Class"],
+                  "rankCategories": [],
                   "shifts": [{ "optionType": "GENERAL", "label": "Cadet Individual" }]
                 }
               ]
@@ -135,18 +140,17 @@ class TournamentEventDivisionIntegrationTest {
                         .header("Authorization", "Bearer " + adminToken)
                         .header("X-Org-Id", orgId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(missingRanksPayload))
+                        .content(missingCategoriesPayload))
                 .andExpect(status().isBadRequest());
 
-        String missingRankClassesPayload = """
+        String emptyChildRanksPayload = """
             {
               "title": "TKD Missing Ranks",
               "publish": false,
               "jobs": [
                 {
                   "title": "Poomsae",
-                  "ranks": ["Black"],
-                  "rankClasses": [],
+                  "rankCategories": [{ "name": "World Class", "ranks": [] }],
                   "shifts": [{ "optionType": "GENERAL", "label": "Cadet Individual" }]
                 }
               ]
@@ -157,30 +161,32 @@ class TournamentEventDivisionIntegrationTest {
                         .header("Authorization", "Bearer " + adminToken)
                         .header("X-Org-Id", orgId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(missingRankClassesPayload))
+                        .content(emptyChildRanksPayload))
                 .andExpect(status().isBadRequest());
     }
 
     @Test
-    void tournamentDivisionRejectsRankOrClassNotInParentEvent() throws Exception {
+    void tournamentDivisionRejectsRankOutsideSelectedRankCategory() throws Exception {
         UUID formId = createTournamentForm("tkd-invalid-div-rank", "TKD Invalid Division Rank");
 
-        String invalidRankPayload = """
+        String wrongCategoryRankPayload = """
             {
               "title": "TKD Invalid Division Rank",
               "publish": false,
               "jobs": [
                 {
                   "title": "Sparring",
-                  "ranks": ["Red", "Black"],
-                  "rankClasses": ["World Class"],
+                  "rankCategories": [
+                    { "name": "Color Belt", "ranks": ["White", "Yellow"] },
+                    { "name": "Black Belt", "ranks": ["1st Dan"] }
+                  ],
                   "shifts": [
                     {
                       "optionType": "GENERAL",
-                      "label": "Invalid Rank Division",
+                      "label": "Mismatched Rank Division",
                       "metadataJson": {
-                        "ranks": ["White"],
-                        "rankClass": "World Class"
+                        "rankCategory": "Black Belt",
+                        "ranks": ["White"]
                       }
                     }
                   ]
@@ -193,7 +199,7 @@ class TournamentEventDivisionIntegrationTest {
                         .header("Authorization", "Bearer " + adminToken)
                         .header("X-Org-Id", orgId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(invalidRankPayload))
+                        .content(wrongCategoryRankPayload))
                 .andExpect(status().isBadRequest());
     }
 

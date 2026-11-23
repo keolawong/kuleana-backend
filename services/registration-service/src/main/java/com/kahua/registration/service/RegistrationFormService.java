@@ -453,16 +453,32 @@ public class RegistrationFormService {
                     throw new IllegalArgumentException(
                             "Job '" + jobDto.getTitle() + "' minAge cannot be greater than maxAge");
                 }
-                List<String> normalizedRanks = normalizeStringList(jobDto.getRanks());
-                List<String> normalizedRankClasses = normalizeStringList(jobDto.getRankClasses());
+                List<RankCategoryDto> normalizedCategories = normalizeRankCategories(jobDto.getRankCategories());
+                List<String> normalizedRanks;
+                List<String> normalizedRankClasses;
+                if (!normalizedCategories.isEmpty()) {
+                    normalizedRankClasses = normalizedCategories.stream()
+                            .map(RankCategoryDto::getName)
+                            .toList();
+                    normalizedRanks = normalizedCategories.stream()
+                            .flatMap(c -> c.getRanks().stream())
+                            .distinct()
+                            .toList();
+                } else {
+                    normalizedRanks = normalizeStringList(jobDto.getRanks());
+                    normalizedRankClasses = normalizeStringList(jobDto.getRankClasses());
+                }
                 if (isTournamentMode) {
-                    if (normalizedRanks.isEmpty()) {
+                    if (normalizedCategories.isEmpty()) {
                         throw new IllegalArgumentException(
-                                "Event '" + jobDto.getTitle() + "' must include at least one rank.");
+                                "Event '" + jobDto.getTitle() + "' must include at least one rank category with at least one rank.");
                     }
-                    if (normalizedRankClasses.isEmpty()) {
-                        throw new IllegalArgumentException(
-                                "Event '" + jobDto.getTitle() + "' must include at least one rank class.");
+                    for (RankCategoryDto cat : normalizedCategories) {
+                        if (cat.getRanks() == null || cat.getRanks().isEmpty()) {
+                            throw new IllegalArgumentException(
+                                    "Rank category '" + cat.getName() + "' on event '" + jobDto.getTitle()
+                                            + "' must include at least one rank.");
+                        }
                     }
                 }
                 RegistrationJob savedJob = jobRepository.save(RegistrationJob.builder()
@@ -477,6 +493,7 @@ public class RegistrationFormService {
                         .maxAge(jobDto.getMaxAge())
                         .ranksJson(objectMapper.valueToTree(normalizedRanks))
                         .rankClassesJson(objectMapper.valueToTree(normalizedRankClasses))
+                        .rankCategoriesJson(objectMapper.valueToTree(normalizedCategories))
                         .build());
                 if (jobDto.getId() != null) {
                     jobByInputId.put(jobDto.getId(), savedJob);
@@ -487,8 +504,7 @@ public class RegistrationFormService {
                         if (isTournamentMode) {
                             validateDivisionAgainstEvent(
                                     jobDto.getTitle(),
-                                    normalizedRanks,
-                                    normalizedRankClasses,
+                                    normalizedCategories,
                                     childDto);
                         }
                         optionsToSave.add(buildOptionEntity(version, savedJob, childDto, j));
@@ -758,6 +774,7 @@ public class RegistrationFormService {
                     .maxAge(job.getMaxAge())
                     .ranks(extractStringList(job.getRanksJson()))
                     .rankClasses(extractStringList(job.getRankClassesJson()))
+                    .rankCategories(extractRankCategories(job.getRankCategoriesJson()))
                     .shifts(shifts)
                     .build());
         }
@@ -829,10 +846,56 @@ public class RegistrationFormService {
         return out;
     }
 
+    private List<RankCategoryDto> normalizeRankCategories(List<RankCategoryDto> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        Map<String, RankCategoryDto> byLowerName = new LinkedHashMap<>();
+        for (RankCategoryDto cat : raw) {
+            if (cat == null || cat.getName() == null || cat.getName().isBlank()) {
+                continue;
+            }
+            String trimmedName = cat.getName().trim();
+            String key = trimmedName.toLowerCase(Locale.ROOT);
+            List<String> childRanks = normalizeStringList(cat.getRanks());
+            RankCategoryDto existing = byLowerName.get(key);
+            if (existing == null) {
+                byLowerName.put(key, RankCategoryDto.builder()
+                        .name(trimmedName)
+                        .ranks(new ArrayList<>(childRanks))
+                        .build());
+            } else {
+                Set<String> seen = existing.getRanks().stream()
+                        .map(r -> r.toLowerCase(Locale.ROOT))
+                        .collect(Collectors.toSet());
+                for (String r : childRanks) {
+                    if (seen.add(r.toLowerCase(Locale.ROOT))) {
+                        existing.getRanks().add(r);
+                    }
+                }
+            }
+        }
+        return List.copyOf(byLowerName.values());
+    }
+
+    private List<RankCategoryDto> extractRankCategories(JsonNode node) {
+        if (node == null || !node.isArray() || node.isEmpty()) {
+            return List.of();
+        }
+        List<RankCategoryDto> out = new ArrayList<>();
+        for (JsonNode item : node) {
+            if (item == null || !item.isObject()) continue;
+            String name = textOrNull(item, "name");
+            if (name == null) continue;
+            List<String> ranks = extractStringList(item.get("ranks"));
+            out.add(RankCategoryDto.builder().name(name).ranks(ranks).build());
+        }
+        return out;
+    }
+
     private void validateDivisionAgainstEvent(
             String eventTitle,
-            List<String> eventRanks,
-            List<String> eventRankClasses,
+            List<RankCategoryDto> eventCategories,
             AdminOptionCreateRequestDto divisionDto) {
         JsonNode meta = divisionDto.getMetadataJson();
         if (meta == null || !meta.isObject()) {
@@ -845,34 +908,50 @@ public class RegistrationFormService {
                     "Division '" + divisionDto.getLabel() + "' minAge cannot be greater than maxAge.");
         }
 
-        Set<String> allowedRanks = eventRanks.stream()
-                .map(r -> r.toLowerCase(Locale.ROOT))
-                .collect(Collectors.toSet());
+        Map<String, RankCategoryDto> categoryByLower = new LinkedHashMap<>();
+        for (RankCategoryDto cat : eventCategories) {
+            categoryByLower.put(cat.getName().toLowerCase(Locale.ROOT), cat);
+        }
+
+        String rankCategory = firstNonBlank(textOrNull(meta, "rankCategory"), textOrNull(meta, "rankClass"));
+        RankCategoryDto matchedCategory = null;
+        if (rankCategory != null) {
+            matchedCategory = categoryByLower.get(rankCategory.toLowerCase(Locale.ROOT));
+            if (matchedCategory == null) {
+                throw new IllegalArgumentException(
+                        "Division '" + divisionDto.getLabel() + "' rankCategory '" + rankCategory
+                                + "' is not configured on event '" + eventTitle + "'.");
+            }
+        }
+
+        List<String> selectedRanks = new ArrayList<>();
         if (meta.has("ranks") && meta.get("ranks").isArray()) {
             for (JsonNode rankNode : meta.get("ranks")) {
                 String r = rankNode.asString("").trim();
-                if (!r.isEmpty() && !allowedRanks.contains(r.toLowerCase(Locale.ROOT))) {
-                    throw new IllegalArgumentException(
-                            "Division '" + divisionDto.getLabel() + "' rank '" + r
-                                    + "' is not configured on event '" + eventTitle + "'.");
-                }
+                if (!r.isEmpty()) selectedRanks.add(r);
             }
         }
         String singleRank = textOrNull(meta, "rank");
-        if (singleRank != null && !allowedRanks.contains(singleRank.toLowerCase(Locale.ROOT))) {
-            throw new IllegalArgumentException(
-                    "Division '" + divisionDto.getLabel() + "' rank '" + singleRank
-                            + "' is not configured on event '" + eventTitle + "'.");
+        if (singleRank != null) {
+            selectedRanks.add(singleRank);
         }
 
-        Set<String> allowedRankClasses = eventRankClasses.stream()
-                .map(rc -> rc.toLowerCase(Locale.ROOT))
-                .collect(Collectors.toSet());
-        String rankClass = textOrNull(meta, "rankClass");
-        if (rankClass != null && !allowedRankClasses.contains(rankClass.toLowerCase(Locale.ROOT))) {
-            throw new IllegalArgumentException(
-                    "Division '" + divisionDto.getLabel() + "' rankClass '" + rankClass
-                            + "' is not configured on event '" + eventTitle + "'.");
+        if (!selectedRanks.isEmpty()) {
+            if (matchedCategory == null) {
+                throw new IllegalArgumentException(
+                        "Division '" + divisionDto.getLabel()
+                                + "' must select a rank category before selecting ranks.");
+            }
+            Set<String> allowedRanks = matchedCategory.getRanks().stream()
+                    .map(r -> r.toLowerCase(Locale.ROOT))
+                    .collect(Collectors.toSet());
+            for (String r : selectedRanks) {
+                if (!allowedRanks.contains(r.toLowerCase(Locale.ROOT))) {
+                    throw new IllegalArgumentException(
+                            "Division '" + divisionDto.getLabel() + "' rank '" + r
+                                    + "' does not belong to rank category '" + matchedCategory.getName() + "'.");
+                }
+            }
         }
     }
 

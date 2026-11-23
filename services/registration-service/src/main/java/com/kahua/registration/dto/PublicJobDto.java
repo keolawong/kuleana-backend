@@ -23,6 +23,7 @@ public class PublicJobDto {
     private Integer maxAge;
     private List<String> ranks;
     private List<String> rankClasses;
+    private List<RankCategoryDto> rankCategories;
     private List<PublicOptionDto> shifts;
 
     public String getJobTitle() {

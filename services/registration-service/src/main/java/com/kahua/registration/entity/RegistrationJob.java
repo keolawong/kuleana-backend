@@ -58,10 +58,15 @@ public class RegistrationJob {
     @Column(name = "rank_classes_json", nullable = false)
     private JsonNode rankClassesJson;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "rank_categories_json", nullable = false)
+    private JsonNode rankCategoriesJson;
+
     @PrePersist
     protected void onCreate() {
         if (sortOrder == null) sortOrder = 0;
         if (ranksJson == null) ranksJson = JsonNodeFactory.instance.arrayNode();
         if (rankClassesJson == null) rankClassesJson = JsonNodeFactory.instance.arrayNode();
+        if (rankCategoriesJson == null) rankCategoriesJson = JsonNodeFactory.instance.arrayNode();
     }
 }

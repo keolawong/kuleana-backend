@@ -29,6 +29,7 @@ public class AdminJobCreateRequestDto {
     private Integer maxAge;
     private List<String> ranks;
     private List<String> rankClasses;
+    private List<RankCategoryDto> rankCategories;
 
     @Valid
     private List<AdminOptionCreateRequestDto> shifts;
