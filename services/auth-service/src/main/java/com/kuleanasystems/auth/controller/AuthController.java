@@ -166,7 +166,7 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    public ResponseEntity<?> authenticateUser(@RequestBody LoginRequest loginRequest) {
+    public ResponseEntity<?> authenticateUser(@RequestBody LoginRequest loginRequest, HttpServletRequest servletRequest) {
         User user = userRepository.findByUsername(loginRequest.getUsername()).orElse(null);
         if (user != null) {
             try {
@@ -218,13 +218,7 @@ public class AuthController {
         String orgIdsClaim = orgs.stream().map(o -> String.valueOf(o.get("id"))).collect(Collectors.joining(","));
         String jwt = tokenProvider.generateToken(authentication.getName(), roles, activeOrgId != null ? activeOrgId.toString() : null, orgIdsClaim);
 
-        ResponseCookie cookie = ResponseCookie.from("jwt", jwt)
-                .httpOnly(true)
-                .secure(true)
-                .path("/")
-                .maxAge(24 * 60 * 60)
-                .sameSite("None")
-                .build();
+        ResponseCookie cookie = buildJwtCookie(jwt, 24 * 60 * 60, servletRequest);
 
         Map<String, Object> body = new HashMap<>();
         body.put("username", authentication.getName());
@@ -637,13 +631,7 @@ public class AuthController {
 
         String jwt = tokenProvider.generateToken(user.getUsername(), rolesStr, targetOrg.getId().toString(), orgIdsClaim);
 
-        ResponseCookie cookie = ResponseCookie.from("jwt", jwt)
-                .httpOnly(true)
-                .secure(true)
-                .path("/")
-                .maxAge(24 * 60 * 60)
-                .sameSite("None")
-                .build();
+        ResponseCookie cookie = buildJwtCookie(jwt, 24 * 60 * 60, servletRequest);
 
         Map<String, Object> resp = new HashMap<>();
         resp.put("success", true);
@@ -854,13 +842,7 @@ public class AuthController {
             }
         }
 
-        ResponseCookie cookie = ResponseCookie.from("jwt", "")
-                .httpOnly(true)
-                .secure(true)
-                .path("/")
-                .maxAge(0)
-                .sameSite("None")
-                .build();
+        ResponseCookie cookie = buildJwtCookie("", 0, request);
 
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, cookie.toString())
@@ -1016,6 +998,18 @@ public class AuthController {
     @GetMapping("/profile")
     public ResponseEntity<?> getProfile(Authentication authentication) {
         return getCurrentUser(authentication);
+    }
+
+    private ResponseCookie buildJwtCookie(String value, long maxAgeSeconds, HttpServletRequest request) {
+        String forwardedProto = request != null ? request.getHeader("X-Forwarded-Proto") : null;
+        boolean isSecure = request != null && (request.isSecure() || "https".equalsIgnoreCase(forwardedProto));
+        return ResponseCookie.from("jwt", value)
+                .httpOnly(true)
+                .secure(isSecure)
+                .path("/")
+                .maxAge(maxAgeSeconds)
+                .sameSite(isSecure ? "None" : "Lax")
+                .build();
     }
 
     private String getJwtFromRequest(HttpServletRequest request) {
