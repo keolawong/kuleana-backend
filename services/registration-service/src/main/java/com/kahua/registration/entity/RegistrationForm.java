@@ -61,6 +61,11 @@ public class RegistrationForm {
     private Boolean isActive = true;
 
     @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "ranks_json", nullable = false)
+    @Builder.Default
+    private List<String> ranksJson = new ArrayList<>();
+
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "rank_categories_json", nullable = false)
     @Builder.Default
     private List<RankCategoryDto> rankCategoriesJson = new ArrayList<>();
@@ -78,6 +83,7 @@ public class RegistrationForm {
         if (updatedAtUtc == null) updatedAtUtc = now;
         if (isActive == null) isActive = true;
         if (eventTimezone == null || eventTimezone.isBlank()) eventTimezone = "America/Denver";
+        if (ranksJson == null) ranksJson = new ArrayList<>();
         if (rankCategoriesJson == null) rankCategoriesJson = new ArrayList<>();
     }
 

@@ -208,14 +208,14 @@ class TournamentEventDivisionIntegrationTest {
                         .content(duplicateCategory))
                 .andExpect(status().isBadRequest());
 
-        // Duplicate rank name across categories (case-insensitive)
-        String duplicateRankAcrossCategories = """
+        // Category referencing a rank not in Tournament ranks should be rejected
+        String unknownRankInCategory = """
             {
               "title": "TKD Invalid Tournament Ranks",
               "publish": false,
+              "ranks": ["White", "Yellow"],
               "rankCategories": [
-                { "name": "Color Belt", "ranks": ["White", "Black"] },
-                { "name": "Black Belt", "ranks": ["black", "1st Dan"] }
+                { "name": "Color Belt", "ranks": ["White", "Green"] }
               ]
             }
             """;
@@ -223,7 +223,136 @@ class TournamentEventDivisionIntegrationTest {
                         .header("Authorization", "Bearer " + adminToken)
                         .header("X-Org-Id", orgId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(duplicateRankAcrossCategories))
+                        .content(unknownRankInCategory))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void tournamentRanksSeparateFromCategoriesAllowSharedRanksAndPerEventGrouping() throws Exception {
+        UUID formId = createTournamentForm("tkd-shared-ranks-2026", "TKD Shared Ranks 2026");
+
+        String savePayload = """
+            {
+              "title": "TKD Shared Ranks 2026",
+              "publish": true,
+              "schemaJson": { "fields": [] },
+              "logicRulesJson": [],
+              "ranks": ["White", "Yellow", "Green", "Blue", "Red", "red", "1st Dan", "2nd Dan"],
+              "rankCategories": [
+                { "name": "Color Belt", "ranks": ["White", "Yellow", "Green", "Blue", "Red"] },
+                { "name": "Advanced", "ranks": ["Red", "1st Dan", "2nd Dan"] }
+              ],
+              "jobs": [
+                {
+                  "title": "Sparring",
+                  "rankSelectionMode": "CATEGORIES",
+                  "rankCategories": [
+                    { "name": "Color Belt", "ranks": ["Blue", "Red"] },
+                    { "name": "Advanced", "ranks": ["1st Dan", "2nd Dan"] }
+                  ],
+                  "shifts": [
+                    {
+                      "optionType": "GENERAL",
+                      "label": "Senior Sparring",
+                      "metadataJson": {
+                        "rankMode": "RANK_RANGE",
+                        "minRank": "Blue",
+                        "maxRank": "2nd Dan"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Poomsae",
+                  "rankSelectionMode": "CATEGORIES",
+                  "rankCategories": [
+                    { "name": "Color Belt", "ranks": ["White", "Yellow", "Green"] },
+                    { "name": "Advanced", "ranks": ["Red", "1st Dan"] }
+                  ],
+                  "shifts": [
+                    {
+                      "optionType": "GENERAL",
+                      "label": "Advanced Forms",
+                      "metadataJson": {
+                        "rankMode": "RANK_RANGE",
+                        "minRank": "Red",
+                        "maxRank": "1st Dan"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+            """;
+
+        // Admin PUT response
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(savePayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ranks", contains("White", "Yellow", "Green", "Blue", "Red", "1st Dan", "2nd Dan")))
+                .andExpect(jsonPath("$.rankCategories", hasSize(2)))
+                .andExpect(jsonPath("$.rankCategories[0].ranks", contains("White", "Yellow", "Green", "Blue", "Red")))
+                .andExpect(jsonPath("$.rankCategories[1].ranks", contains("Red", "1st Dan", "2nd Dan")))
+                // Event 0 grouped Red into Color Belt
+                .andExpect(jsonPath("$.jobs[0].ranks", contains("Blue", "Red", "1st Dan", "2nd Dan")))
+                .andExpect(jsonPath("$.jobs[0].rankCategories[0].ranks", contains("Blue", "Red")))
+                .andExpect(jsonPath("$.jobs[0].rankCategories[1].ranks", contains("1st Dan", "2nd Dan")))
+                // Event 1 grouped Red into Advanced
+                .andExpect(jsonPath("$.jobs[1].ranks", contains("White", "Yellow", "Green", "Red", "1st Dan")))
+                .andExpect(jsonPath("$.jobs[1].rankCategories[0].ranks", contains("White", "Yellow", "Green")))
+                .andExpect(jsonPath("$.jobs[1].rankCategories[1].ranks", contains("Red", "1st Dan")));
+
+        // Admin GET detail returns ranks
+        mockMvc.perform(get("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ranks", contains("White", "Yellow", "Green", "Blue", "Red", "1st Dan", "2nd Dan")));
+
+        // Public GET returns ranks
+        mockMvc.perform(get("/api/registration/forms/{slug}", "tkd-shared-ranks-2026"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ranks", contains("White", "Yellow", "Green", "Blue", "Red", "1st Dan", "2nd Dan")));
+
+        // Division minRank/maxRank ordering uses the Tournament ranks ladder (Red is after Blue, even if placed in an earlier category)
+        String invertedByLadderPayload = """
+            {
+              "title": "TKD Shared Ranks 2026",
+              "publish": false,
+              "ranks": ["White", "Yellow", "Green", "Blue", "Red", "1st Dan"],
+              "rankCategories": [
+                { "name": "Advanced", "ranks": ["Red", "1st Dan"] },
+                { "name": "Color Belt", "ranks": ["White", "Yellow", "Green", "Blue"] }
+              ],
+              "jobs": [
+                {
+                  "title": "Sparring",
+                  "rankSelectionMode": "CATEGORIES",
+                  "rankClasses": ["Advanced", "Color Belt"],
+                  "shifts": [
+                    {
+                      "optionType": "GENERAL",
+                      "label": "Inverted Ladder",
+                      "metadataJson": {
+                        "rankMode": "RANK_RANGE",
+                        "minRank": "Red",
+                        "maxRank": "Blue"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+            """;
+
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(invertedByLadderPayload))
                 .andExpect(status().isBadRequest());
     }
 

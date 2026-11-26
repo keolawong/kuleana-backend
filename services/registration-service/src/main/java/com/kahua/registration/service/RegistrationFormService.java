@@ -145,6 +145,7 @@ public class RegistrationFormService {
                     .logicRulesJson(objectMapper.createArrayNode())
                     .configJson(objectMapper.createObjectNode())
                     .cutoffWindowsJson(objectMapper.createArrayNode())
+                    .ranks(form.getRanksJson() != null ? form.getRanksJson() : List.of())
                     .rankCategories(form.getRankCategoriesJson() != null ? form.getRankCategoriesJson() : List.of())
                     .jobs(List.of())
                     .options(List.of())
@@ -223,6 +224,7 @@ public class RegistrationFormService {
                 .logicRulesJson(versionToLoad.getLogicRulesJson())
                 .configJson(versionToLoad.getConfigJson())
                 .cutoffWindowsJson(versionToLoad.getCutoffWindowsJson())
+                .ranks(form.getRanksJson() != null ? form.getRanksJson() : List.of())
                 .rankCategories(form.getRankCategoriesJson() != null ? form.getRankCategoriesJson() : List.of())
                 .activeWindow(activeWindow)
                 .jobs(jobDtos)
@@ -369,14 +371,35 @@ public class RegistrationFormService {
         if (req.getIsActive() != null) {
             form.setIsActive(req.getIsActive());
         }
-        if (req.getRankCategories() != null) {
-            if (form.getFormMode() == FormMode.COMPETITION_CATEGORIES) {
-                form.setRankCategoriesJson(validateAndNormalizeTournamentRankCategories(req.getRankCategories()));
-            } else {
+        if (form.getFormMode() == FormMode.COMPETITION_CATEGORIES) {
+            boolean hasRanksInput = req.getRanks() != null;
+            boolean hasCategoriesInput = req.getRankCategories() != null;
+            if (hasRanksInput || hasCategoriesInput) {
+                List<String> rawRanks = hasRanksInput ? req.getRanks() : form.getRanksJson();
+                List<RankCategoryDto> rawCategories = hasCategoriesInput ? req.getRankCategories() : form.getRankCategoriesJson();
+                List<String> normalizedRanks = validateAndNormalizeTournamentRanks(rawRanks, rawCategories);
+                form.setRanksJson(normalizedRanks);
+                if (hasCategoriesInput) {
+                    form.setRankCategoriesJson(
+                            validateAndNormalizeTournamentRankCategories(req.getRankCategories(), normalizedRanks));
+                } else if (form.getRankCategoriesJson() != null && !form.getRankCategoriesJson().isEmpty()) {
+                    form.setRankCategoriesJson(
+                            validateAndNormalizeTournamentRankCategories(form.getRankCategoriesJson(), normalizedRanks));
+                }
+            } else if (Boolean.TRUE.equals(req.getPublish())) {
+                List<String> normalizedRanks = validateAndNormalizeTournamentRanks(
+                        form.getRanksJson(), form.getRankCategoriesJson());
+                form.setRanksJson(normalizedRanks);
+                form.setRankCategoriesJson(
+                        validateAndNormalizeTournamentRankCategories(form.getRankCategoriesJson(), normalizedRanks));
+            }
+        } else {
+            if (req.getRanks() != null) {
+                form.setRanksJson(normalizeStringListCaseInsensitive(req.getRanks()));
+            }
+            if (req.getRankCategories() != null) {
                 form.setRankCategoriesJson(normalizeRankCategories(req.getRankCategories()));
             }
-        } else if (form.getFormMode() == FormMode.COMPETITION_CATEGORIES && Boolean.TRUE.equals(req.getPublish())) {
-            validateAndNormalizeTournamentRankCategories(form.getRankCategoriesJson());
         }
         formRepository.save(form);
 
@@ -455,7 +478,7 @@ public class RegistrationFormService {
         FormMode formMode = version.getForm() != null ? version.getForm().getFormMode() : null;
         boolean isTournamentMode = formMode == FormMode.COMPETITION_CATEGORIES;
         TournamentRankLadder tournamentLadder = isTournamentMode
-                ? buildTournamentRankLadder(version.getForm().getRankCategoriesJson())
+                ? buildTournamentRankLadder(version.getForm().getRanksJson(), version.getForm().getRankCategoriesJson())
                 : null;
         Map<UUID, RegistrationJob> jobByInputId = new HashMap<>();
         List<RegistrationOption> optionsToSave = new ArrayList<>();
@@ -482,13 +505,30 @@ public class RegistrationFormService {
                                         + "'. Must be CATEGORIES or RANKS.");
                     }
                     if ("CATEGORIES".equals(rankSelectionMode)) {
-                        List<String> selectedCategoryNames = normalizeStringList(jobDto.getRankClasses());
-                        if (selectedCategoryNames.isEmpty() && jobDto.getRankCategories() != null) {
-                            selectedCategoryNames = jobDto.getRankCategories().stream()
-                                    .filter(c -> c != null && c.getName() != null && !c.getName().isBlank())
-                                    .map(c -> c.getName().trim())
-                                    .distinct()
-                                    .toList();
+                        Map<String, RankCategoryDto> overrideByLower = new LinkedHashMap<>();
+                        List<String> selectedCategoryNames = new ArrayList<>();
+                        if (jobDto.getRankClasses() != null) {
+                            for (String catName : jobDto.getRankClasses()) {
+                                if (catName != null && !catName.isBlank()) {
+                                    selectedCategoryNames.add(catName.trim());
+                                }
+                            }
+                        }
+                        if (jobDto.getRankCategories() != null) {
+                            for (RankCategoryDto cat : jobDto.getRankCategories()) {
+                                if (cat == null || cat.getName() == null || cat.getName().isBlank()) {
+                                    throw new IllegalArgumentException(
+                                            "Event '" + jobDto.getTitle() + "' contains a rank category with an empty name.");
+                                }
+                                String trimmedName = cat.getName().trim();
+                                String key = trimmedName.toLowerCase(Locale.ROOT);
+                                if (!tournamentLadder.categoryByLower().containsKey(key)) {
+                                    throw new IllegalArgumentException(
+                                            "Event '" + jobDto.getTitle() + "' references unknown rank category '" + trimmedName + "'.");
+                                }
+                                overrideByLower.put(key, cat);
+                                selectedCategoryNames.add(trimmedName);
+                            }
                         }
                         if (selectedCategoryNames.isEmpty()) {
                             throw new IllegalArgumentException(
@@ -503,14 +543,61 @@ public class RegistrationFormService {
                             }
                             selectedLower.add(key);
                         }
-                        normalizedCategories = tournamentLadder.orderedCategories().stream()
-                                .filter(c -> selectedLower.contains(c.getName().toLowerCase(Locale.ROOT)))
-                                .toList();
+
+                        List<RankCategoryDto> resolvedCategories = new ArrayList<>();
+                        Set<String> eventRanksLower = new LinkedHashSet<>();
+                        for (RankCategoryDto tournamentCat : tournamentLadder.orderedCategories()) {
+                            String catKey = tournamentCat.getName().toLowerCase(Locale.ROOT);
+                            if (!selectedLower.contains(catKey)) {
+                                continue;
+                            }
+                            RankCategoryDto override = overrideByLower.get(catKey);
+                            List<String> resolvedCatRanks;
+                            if (override != null && override.getRanks() != null) {
+                                if (override.getRanks().isEmpty()) {
+                                    throw new IllegalArgumentException(
+                                            "Event '" + jobDto.getTitle() + "' rank category '" + tournamentCat.getName()
+                                                    + "' must include at least one rank.");
+                                }
+                                Set<String> catRanksLower = new LinkedHashSet<>();
+                                for (String r : override.getRanks()) {
+                                    if (r == null || r.isBlank()) {
+                                        throw new IllegalArgumentException(
+                                                "Event '" + jobDto.getTitle() + "' rank category '" + tournamentCat.getName()
+                                                        + "' contains an empty rank name.");
+                                    }
+                                    String rKey = r.trim().toLowerCase(Locale.ROOT);
+                                    if (!tournamentLadder.rankIndexByLower().containsKey(rKey)) {
+                                        throw new IllegalArgumentException(
+                                                "Event '" + jobDto.getTitle() + "' references unknown rank '" + r + "'.");
+                                    }
+                                    catRanksLower.add(rKey);
+                                }
+                                resolvedCatRanks = tournamentLadder.orderedRanks().stream()
+                                        .filter(r -> catRanksLower.contains(r.toLowerCase(Locale.ROOT)))
+                                        .toList();
+                            } else {
+                                resolvedCatRanks = tournamentCat.getRanks();
+                            }
+                            if (resolvedCatRanks.isEmpty()) {
+                                throw new IllegalArgumentException(
+                                        "Event '" + jobDto.getTitle() + "' rank category '" + tournamentCat.getName()
+                                                + "' must include at least one rank.");
+                            }
+                            for (String r : resolvedCatRanks) {
+                                eventRanksLower.add(r.toLowerCase(Locale.ROOT));
+                            }
+                            resolvedCategories.add(RankCategoryDto.builder()
+                                    .name(tournamentCat.getName())
+                                    .ranks(resolvedCatRanks)
+                                    .build());
+                        }
+                        normalizedCategories = List.copyOf(resolvedCategories);
                         normalizedRankClasses = normalizedCategories.stream()
                                 .map(RankCategoryDto::getName)
                                 .toList();
-                        normalizedRanks = normalizedCategories.stream()
-                                .flatMap(c -> c.getRanks().stream())
+                        normalizedRanks = tournamentLadder.orderedRanks().stream()
+                                .filter(r -> eventRanksLower.contains(r.toLowerCase(Locale.ROOT)))
                                 .toList();
                     } else {
                         List<String> selectedRanks = normalizeStringList(jobDto.getRanks());
@@ -528,7 +615,6 @@ public class RegistrationFormService {
                             selectedRanksLower.add(key);
                         }
                         List<RankCategoryDto> grouped = new ArrayList<>();
-                        List<String> orderedRanks = new ArrayList<>();
                         for (RankCategoryDto cat : tournamentLadder.orderedCategories()) {
                             List<String> matchingRanks = cat.getRanks().stream()
                                     .filter(r -> selectedRanksLower.contains(r.toLowerCase(Locale.ROOT)))
@@ -538,12 +624,13 @@ public class RegistrationFormService {
                                         .name(cat.getName())
                                         .ranks(matchingRanks)
                                         .build());
-                                orderedRanks.addAll(matchingRanks);
                             }
                         }
                         normalizedCategories = List.copyOf(grouped);
                         normalizedRankClasses = List.of();
-                        normalizedRanks = List.copyOf(orderedRanks);
+                        normalizedRanks = tournamentLadder.orderedRanks().stream()
+                                .filter(r -> selectedRanksLower.contains(r.toLowerCase(Locale.ROOT)))
+                                .toList();
                     }
                 } else {
                     normalizedCategories = normalizeRankCategories(jobDto.getRankCategories());
@@ -977,14 +1064,63 @@ public class RegistrationFormService {
         return out;
     }
 
-    private List<RankCategoryDto> validateAndNormalizeTournamentRankCategories(List<RankCategoryDto> raw) {
+    private List<String> normalizeStringListCaseInsensitive(List<String> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> byLower = new LinkedHashMap<>();
+        for (String item : raw) {
+            if (item != null && !item.isBlank()) {
+                String trimmed = item.trim();
+                byLower.putIfAbsent(trimmed.toLowerCase(Locale.ROOT), trimmed);
+            }
+        }
+        return List.copyOf(byLower.values());
+    }
+
+    private List<String> validateAndNormalizeTournamentRanks(List<String> rawRanks, List<RankCategoryDto> fallbackCategories) {
+        Map<String, String> byLower = new LinkedHashMap<>();
+        if (rawRanks != null && !rawRanks.isEmpty()) {
+            for (String rank : rawRanks) {
+                if (rank == null || rank.isBlank()) {
+                    throw new IllegalArgumentException("Tournament rank cannot be empty.");
+                }
+                String trimmed = rank.trim();
+                byLower.putIfAbsent(trimmed.toLowerCase(Locale.ROOT), trimmed);
+            }
+        } else if (fallbackCategories != null && !fallbackCategories.isEmpty()) {
+            for (RankCategoryDto cat : fallbackCategories) {
+                if (cat == null || cat.getRanks() == null) {
+                    continue;
+                }
+                for (String rank : cat.getRanks()) {
+                    if (rank != null && !rank.isBlank()) {
+                        String trimmed = rank.trim();
+                        byLower.putIfAbsent(trimmed.toLowerCase(Locale.ROOT), trimmed);
+                    }
+                }
+            }
+        }
+        if (byLower.isEmpty()) {
+            throw new IllegalArgumentException("Tournament must include at least one rank.");
+        }
+        return List.copyOf(byLower.values());
+    }
+
+    private List<RankCategoryDto> validateAndNormalizeTournamentRankCategories(
+            List<RankCategoryDto> raw,
+            List<String> tournamentRanks) {
         if (raw == null || raw.isEmpty()) {
             throw new IllegalArgumentException(
                     "Tournament must include at least one rank category with at least one rank.");
         }
+        Map<String, String> canonicalRankByLower = new LinkedHashMap<>();
+        for (String r : tournamentRanks) {
+            canonicalRankByLower.putIfAbsent(r.toLowerCase(Locale.ROOT), r);
+        }
+
         List<RankCategoryDto> normalized = new ArrayList<>();
         Set<String> seenCategoryNames = new LinkedHashSet<>();
-        Set<String> seenRankNames = new LinkedHashSet<>();
 
         for (RankCategoryDto cat : raw) {
             if (cat == null || cat.getName() == null || cat.getName().isBlank()) {
@@ -1001,7 +1137,7 @@ public class RegistrationFormService {
                 throw new IllegalArgumentException(
                         "Tournament rank category '" + trimmedName + "' must include at least one rank.");
             }
-            List<String> cleanedRanks = new ArrayList<>();
+            Map<String, String> categoryRanksByLower = new LinkedHashMap<>();
             for (String rank : rawRanks) {
                 if (rank == null || rank.isBlank()) {
                     throw new IllegalArgumentException(
@@ -1009,40 +1145,42 @@ public class RegistrationFormService {
                 }
                 String trimmedRank = rank.trim();
                 String rankKey = trimmedRank.toLowerCase(Locale.ROOT);
-                if (!seenRankNames.add(rankKey)) {
+                String canonicalRank = canonicalRankByLower.get(rankKey);
+                if (canonicalRank == null) {
                     throw new IllegalArgumentException(
-                            "Duplicate tournament rank name: '" + trimmedRank
-                                    + "'. All rank names across the tournament must be unique.");
+                            "Tournament rank category '" + trimmedName + "' references unknown rank '" + trimmedRank
+                                    + "' not present in tournament ranks.");
                 }
-                cleanedRanks.add(trimmedRank);
+                categoryRanksByLower.putIfAbsent(rankKey, canonicalRank);
             }
             normalized.add(RankCategoryDto.builder()
                     .name(trimmedName)
-                    .ranks(List.copyOf(cleanedRanks))
+                    .ranks(List.copyOf(categoryRanksByLower.values()))
                     .build());
         }
         return List.copyOf(normalized);
     }
 
-    private TournamentRankLadder buildTournamentRankLadder(List<RankCategoryDto> raw) {
-        List<RankCategoryDto> orderedCategories = validateAndNormalizeTournamentRankCategories(raw);
+    private TournamentRankLadder buildTournamentRankLadder(List<String> rawRanks, List<RankCategoryDto> rawCategories) {
+        List<String> orderedRanks = validateAndNormalizeTournamentRanks(rawRanks, rawCategories);
+        List<RankCategoryDto> orderedCategories = validateAndNormalizeTournamentRankCategories(rawCategories, orderedRanks);
         Map<String, Integer> categoryIndexByLower = new LinkedHashMap<>();
         Map<String, RankCategoryDto> categoryByLower = new LinkedHashMap<>();
         Map<String, Integer> rankIndexByLower = new LinkedHashMap<>();
-        int rankIdx = 0;
+        for (int rankIdx = 0; rankIdx < orderedRanks.size(); rankIdx++) {
+            rankIndexByLower.put(orderedRanks.get(rankIdx).toLowerCase(Locale.ROOT), rankIdx);
+        }
         for (int catIdx = 0; catIdx < orderedCategories.size(); catIdx++) {
             RankCategoryDto cat = orderedCategories.get(catIdx);
             String catKey = cat.getName().toLowerCase(Locale.ROOT);
             categoryIndexByLower.put(catKey, catIdx);
             categoryByLower.put(catKey, cat);
-            for (String rank : cat.getRanks()) {
-                rankIndexByLower.put(rank.toLowerCase(Locale.ROOT), rankIdx++);
-            }
         }
-        return new TournamentRankLadder(orderedCategories, categoryIndexByLower, categoryByLower, rankIndexByLower);
+        return new TournamentRankLadder(orderedRanks, orderedCategories, categoryIndexByLower, categoryByLower, rankIndexByLower);
     }
 
     private record TournamentRankLadder(
+            List<String> orderedRanks,
             List<RankCategoryDto> orderedCategories,
             Map<String, Integer> categoryIndexByLower,
             Map<String, RankCategoryDto> categoryByLower,
@@ -1297,6 +1435,7 @@ public class RegistrationFormService {
                 .logicRulesJson(contentVersion != null ? contentVersion.getLogicRulesJson() : null)
                 .configJson(contentVersion != null ? contentVersion.getConfigJson() : null)
                 .cutoffWindowsJson(contentVersion != null ? contentVersion.getCutoffWindowsJson() : null)
+                .ranks(form.getRanksJson() != null ? form.getRanksJson() : List.of())
                 .rankCategories(form.getRankCategoriesJson() != null ? form.getRankCategoriesJson() : List.of())
                 .activeWindow(contentVersion != null ? cutoffWindowEvaluator.resolveActiveWindow(contentVersion.getCutoffWindowsJson()) : null)
                 .jobs(jobDtos)
