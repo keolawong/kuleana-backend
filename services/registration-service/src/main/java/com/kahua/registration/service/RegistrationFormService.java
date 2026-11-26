@@ -1205,6 +1205,17 @@ public class RegistrationFormService {
                     "Division '" + divisionDto.getLabel() + "' minAge cannot be greater than maxAge.");
         }
 
+        Double minWeight = doubleOrNull(meta, "minWeight", "min_weight");
+        Double maxWeight = doubleOrNull(meta, "maxWeight", "max_weight");
+        if ((minWeight != null && minWeight < 0) || (maxWeight != null && maxWeight < 0)) {
+            throw new IllegalArgumentException(
+                    "Division '" + divisionDto.getLabel() + "' weight cannot be negative.");
+        }
+        if (minWeight != null && maxWeight != null && minWeight > maxWeight) {
+            throw new IllegalArgumentException(
+                    "Division '" + divisionDto.getLabel() + "' minWeight cannot be greater than maxWeight.");
+        }
+
         String rawRankMode = textOrNull(meta, "rankMode");
         String rankMode = rawRankMode != null ? rawRankMode.trim().toUpperCase(Locale.ROOT) : null;
         if (rankMode != null && !Set.of("NONE", "RANK_RANGE", "CATEGORY_RANGE").contains(rankMode)) {
@@ -1366,6 +1377,16 @@ public class RegistrationFormService {
         for (String f : fields) {
             if (node.hasNonNull(f) && node.get(f).isNumber()) {
                 return node.get(f).asInt();
+            }
+        }
+        return null;
+    }
+
+    private Double doubleOrNull(JsonNode node, String... fields) {
+        if (node == null) return null;
+        for (String f : fields) {
+            if (node.hasNonNull(f) && node.get(f).isNumber()) {
+                return node.get(f).asDouble();
             }
         }
         return null;
