@@ -48,7 +48,7 @@ class TournamentEventDivisionIntegrationTest {
     }
 
     @Test
-    void tournamentEventRankCategoriesAndDivisionChildWithOptionalCriteriaRoundTrips() throws Exception {
+    void tournamentRankCategoriesAndEventSelectionRoundTripAdminAndPublic() throws Exception {
         UUID formId = createTournamentForm("tkd-open-2026", "TKD Open 2026");
 
         String savePayload = """
@@ -57,14 +57,16 @@ class TournamentEventDivisionIntegrationTest {
               "publish": true,
               "schemaJson": { "fields": [] },
               "logicRulesJson": [],
+              "rankCategories": [
+                { "name": "Color Belt", "ranks": ["White", "Yellow", "Green", "Blue", "Red"] },
+                { "name": "Black Belt", "ranks": ["1st Dan", "2nd Dan"] }
+              ],
               "jobs": [
                 {
                   "title": "Sparring",
                   "description": "Olympic-style sparring",
-                  "rankCategories": [
-                    { "name": "Color Belt", "ranks": ["White", "Yellow", "Green", "Blue", "Red"] },
-                    { "name": "Black Belt", "ranks": ["1st Dan", "2nd Dan"] }
-                  ],
+                  "rankSelectionMode": "CATEGORIES",
+                  "rankClasses": ["Black Belt", "Color Belt"],
                   "shifts": [
                     {
                       "optionType": "GENERAL",
@@ -74,8 +76,9 @@ class TournamentEventDivisionIntegrationTest {
                         "weight": "-37 kg",
                         "minAge": 12,
                         "maxAge": 14,
-                        "rankCategory": "Black Belt",
-                        "ranks": ["1st Dan", "2nd Dan"],
+                        "rankMode": "RANK_RANGE",
+                        "minRank": "Green",
+                        "maxRank": "1st Dan",
                         "height": "145-160 cm",
                         "hoguSize": "#2",
                         "pss": "Daedo"
@@ -84,7 +87,25 @@ class TournamentEventDivisionIntegrationTest {
                     {
                       "optionType": "GENERAL",
                       "label": "Open Division",
-                      "metadataJson": {}
+                      "metadataJson": {
+                        "rankMode": "NONE"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Poomsae",
+                  "rankSelectionMode": "RANKS",
+                  "ranks": ["2nd Dan", "Red", "1st Dan"],
+                  "shifts": [
+                    {
+                      "optionType": "GENERAL",
+                      "label": "Senior Individual",
+                      "metadataJson": {
+                        "rankMode": "RANK_RANGE",
+                        "minRank": "Red",
+                        "maxRank": "2nd Dan"
+                      }
                     }
                   ]
                 }
@@ -92,94 +113,469 @@ class TournamentEventDivisionIntegrationTest {
             }
             """;
 
+        // Admin PUT save & publish response
         mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
                         .header("Authorization", "Bearer " + adminToken)
                         .header("X-Org-Id", orgId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(savePayload))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.jobs", hasSize(1)))
+                .andExpect(jsonPath("$.rankCategories", hasSize(2)))
+                .andExpect(jsonPath("$.rankCategories[0].name", is("Color Belt")))
+                .andExpect(jsonPath("$.rankCategories[0].ranks", contains("White", "Yellow", "Green", "Blue", "Red")))
+                .andExpect(jsonPath("$.rankCategories[1].name", is("Black Belt")))
+                .andExpect(jsonPath("$.rankCategories[1].ranks", contains("1st Dan", "2nd Dan")))
+                .andExpect(jsonPath("$.jobs", hasSize(2)))
+                // Job 0: CATEGORIES mode preserves tournament order
                 .andExpect(jsonPath("$.jobs[0].title", is("Sparring")))
+                .andExpect(jsonPath("$.jobs[0].rankSelectionMode", is("CATEGORIES")))
+                .andExpect(jsonPath("$.jobs[0].rankClasses", contains("Color Belt", "Black Belt")))
+                .andExpect(jsonPath("$.jobs[0].ranks", contains("White", "Yellow", "Green", "Blue", "Red", "1st Dan", "2nd Dan")))
                 .andExpect(jsonPath("$.jobs[0].rankCategories", hasSize(2)))
-                .andExpect(jsonPath("$.jobs[0].rankCategories[0].name", is("Color Belt")))
-                .andExpect(jsonPath("$.jobs[0].rankCategories[0].ranks", contains("White", "Yellow", "Green", "Blue", "Red")))
-                .andExpect(jsonPath("$.jobs[0].rankCategories[1].name", is("Black Belt")))
-                .andExpect(jsonPath("$.jobs[0].rankCategories[1].ranks", contains("1st Dan", "2nd Dan")))
                 .andExpect(jsonPath("$.jobs[0].shifts", hasSize(2)))
                 .andExpect(jsonPath("$.jobs[0].shifts[0].label", is("Cadet Fin")))
                 .andExpect(jsonPath("$.jobs[0].shifts[0].minAge", is(12)))
                 .andExpect(jsonPath("$.jobs[0].shifts[0].maxAge", is(14)))
-                .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.weight", is("-37 kg")))
-                .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.rankCategory", is("Black Belt")))
-                .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.ranks", contains("1st Dan", "2nd Dan")))
-                .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.height", is("145-160 cm")))
-                .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.hoguSize", is("#2")))
-                .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.pss", is("Daedo")))
-                .andExpect(jsonPath("$.jobs[0].shifts[1].label", is("Open Division")));
+                .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.minRank", is("Green")))
+                .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.maxRank", is("1st Dan")))
+                .andExpect(jsonPath("$.jobs[0].shifts[1].label", is("Open Division")))
+                // Job 1: RANKS mode preserves tournament order, rankClasses is empty, rankCategories is grouped subset
+                .andExpect(jsonPath("$.jobs[1].title", is("Poomsae")))
+                .andExpect(jsonPath("$.jobs[1].rankSelectionMode", is("RANKS")))
+                .andExpect(jsonPath("$.jobs[1].rankClasses", empty()))
+                .andExpect(jsonPath("$.jobs[1].ranks", contains("Red", "1st Dan", "2nd Dan")))
+                .andExpect(jsonPath("$.jobs[1].rankCategories", hasSize(2)))
+                .andExpect(jsonPath("$.jobs[1].rankCategories[0].name", is("Color Belt")))
+                .andExpect(jsonPath("$.jobs[1].rankCategories[0].ranks", contains("Red")))
+                .andExpect(jsonPath("$.jobs[1].rankCategories[1].name", is("Black Belt")))
+                .andExpect(jsonPath("$.jobs[1].rankCategories[1].ranks", contains("1st Dan", "2nd Dan")));
+
+        // Admin GET detail
+        mockMvc.perform(get("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rankCategories", hasSize(2)))
+                .andExpect(jsonPath("$.jobs[0].rankSelectionMode", is("CATEGORIES")))
+                .andExpect(jsonPath("$.jobs[1].rankSelectionMode", is("RANKS")));
+
+        // Public GET by slug
+        mockMvc.perform(get("/api/registration/forms/{slug}", "tkd-open-2026"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rankCategories", hasSize(2)))
+                .andExpect(jsonPath("$.rankCategories[0].name", is("Color Belt")))
+                .andExpect(jsonPath("$.jobs", hasSize(2)))
+                .andExpect(jsonPath("$.jobs[0].rankSelectionMode", is("CATEGORIES")))
+                .andExpect(jsonPath("$.jobs[0].rankClasses", contains("Color Belt", "Black Belt")))
+                .andExpect(jsonPath("$.jobs[1].rankSelectionMode", is("RANKS")))
+                .andExpect(jsonPath("$.jobs[1].ranks", contains("Red", "1st Dan", "2nd Dan")));
     }
 
     @Test
-    void tournamentEventRequiresRankCategoriesWithChildRanks() throws Exception {
-        UUID formId = createTournamentForm("tkd-missing-ranks", "TKD Missing Ranks");
+    void tournamentValidationRejectsEmptyOrDuplicateRankCategoriesAndRanks() throws Exception {
+        UUID formId = createTournamentForm("tkd-invalid-tournament-ranks", "TKD Invalid Tournament Ranks");
 
-        String missingCategoriesPayload = """
+        // Empty rankCategories
+        String emptyCategories = """
             {
-              "title": "TKD Missing Ranks",
+              "title": "TKD Invalid Tournament Ranks",
               "publish": false,
-              "jobs": [
-                {
-                  "title": "Poomsae",
-                  "rankCategories": [],
-                  "shifts": [{ "optionType": "GENERAL", "label": "Cadet Individual" }]
-                }
-              ]
+              "rankCategories": []
             }
             """;
-
         mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
                         .header("Authorization", "Bearer " + adminToken)
                         .header("X-Org-Id", orgId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(missingCategoriesPayload))
+                        .content(emptyCategories))
                 .andExpect(status().isBadRequest());
 
-        String emptyChildRanksPayload = """
+        // Duplicate category name (case-insensitive)
+        String duplicateCategory = """
             {
-              "title": "TKD Missing Ranks",
+              "title": "TKD Invalid Tournament Ranks",
               "publish": false,
-              "jobs": [
-                {
-                  "title": "Poomsae",
-                  "rankCategories": [{ "name": "World Class", "ranks": [] }],
-                  "shifts": [{ "optionType": "GENERAL", "label": "Cadet Individual" }]
-                }
+              "rankCategories": [
+                { "name": "Color Belt", "ranks": ["White"] },
+                { "name": "color belt", "ranks": ["Yellow"] }
               ]
             }
             """;
-
         mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
                         .header("Authorization", "Bearer " + adminToken)
                         .header("X-Org-Id", orgId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(emptyChildRanksPayload))
+                        .content(duplicateCategory))
+                .andExpect(status().isBadRequest());
+
+        // Duplicate rank name across categories (case-insensitive)
+        String duplicateRankAcrossCategories = """
+            {
+              "title": "TKD Invalid Tournament Ranks",
+              "publish": false,
+              "rankCategories": [
+                { "name": "Color Belt", "ranks": ["White", "Black"] },
+                { "name": "Black Belt", "ranks": ["black", "1st Dan"] }
+              ]
+            }
+            """;
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(duplicateRankAcrossCategories))
                 .andExpect(status().isBadRequest());
     }
 
     @Test
-    void tournamentDivisionRejectsRankOutsideSelectedRankCategory() throws Exception {
+    void eventRejectsEmptyOrUnknownCategoryOrRankSelection() throws Exception {
+        UUID formId = createTournamentForm("tkd-invalid-event-ranks", "TKD Invalid Event Ranks");
+
+        // CATEGORIES mode with empty selection
+        String emptyCategoriesEvent = """
+            {
+              "title": "TKD Invalid Event Ranks",
+              "publish": false,
+              "rankCategories": [
+                { "name": "Color Belt", "ranks": ["White", "Yellow"] }
+              ],
+              "jobs": [
+                {
+                  "title": "Sparring",
+                  "rankSelectionMode": "CATEGORIES",
+                  "rankClasses": [],
+                  "shifts": [{ "optionType": "GENERAL", "label": "Div 1" }]
+                }
+              ]
+            }
+            """;
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(emptyCategoriesEvent))
+                .andExpect(status().isBadRequest());
+
+        // RANKS mode with empty selection
+        String emptyRanksEvent = """
+            {
+              "title": "TKD Invalid Event Ranks",
+              "publish": false,
+              "rankCategories": [
+                { "name": "Color Belt", "ranks": ["White", "Yellow"] }
+              ],
+              "jobs": [
+                {
+                  "title": "Sparring",
+                  "rankSelectionMode": "RANKS",
+                  "ranks": [],
+                  "shifts": [{ "optionType": "GENERAL", "label": "Div 1" }]
+                }
+              ]
+            }
+            """;
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(emptyRanksEvent))
+                .andExpect(status().isBadRequest());
+
+        // Unknown category
+        String unknownCategoryEvent = """
+            {
+              "title": "TKD Invalid Event Ranks",
+              "publish": false,
+              "rankCategories": [
+                { "name": "Color Belt", "ranks": ["White", "Yellow"] }
+              ],
+              "jobs": [
+                {
+                  "title": "Sparring",
+                  "rankSelectionMode": "CATEGORIES",
+                  "rankClasses": ["Black Belt"],
+                  "shifts": [{ "optionType": "GENERAL", "label": "Div 1" }]
+                }
+              ]
+            }
+            """;
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(unknownCategoryEvent))
+                .andExpect(status().isBadRequest());
+
+        // Unknown rank in RANKS mode
+        String unknownRankEvent = """
+            {
+              "title": "TKD Invalid Event Ranks",
+              "publish": false,
+              "rankCategories": [
+                { "name": "Color Belt", "ranks": ["White", "Yellow"] }
+              ],
+              "jobs": [
+                {
+                  "title": "Sparring",
+                  "rankSelectionMode": "RANKS",
+                  "ranks": ["1st Dan"],
+                  "shifts": [{ "optionType": "GENERAL", "label": "Div 1" }]
+                }
+              ]
+            }
+            """;
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(unknownRankEvent))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void divisionRankRangeSupportsSingleBoundEqualBoundsCrossCategoryAndRejectsInvalid() throws Exception {
+        UUID formId = createTournamentForm("tkd-div-rank-range", "TKD Division Rank Range");
+
+        // Valid: single bound (minRank only), single bound (maxRank only), and minRank == maxRank
+        String validRangesPayload = """
+            {
+              "title": "TKD Division Rank Range",
+              "publish": false,
+              "rankCategories": [
+                { "name": "Color Belt", "ranks": ["White", "Yellow", "Green"] },
+                { "name": "Black Belt", "ranks": ["1st Dan", "2nd Dan"] }
+              ],
+              "jobs": [
+                {
+                  "title": "Sparring",
+                  "rankSelectionMode": "CATEGORIES",
+                  "rankClasses": ["Color Belt", "Black Belt"],
+                  "shifts": [
+                    {
+                      "optionType": "GENERAL",
+                      "label": "Yellow and Up",
+                      "metadataJson": { "rankMode": "RANK_RANGE", "minRank": "Yellow" }
+                    },
+                    {
+                      "optionType": "GENERAL",
+                      "label": "Up to 1st Dan",
+                      "metadataJson": { "rankMode": "RANK_RANGE", "maxRank": "1st Dan" }
+                    },
+                    {
+                      "optionType": "GENERAL",
+                      "label": "2nd Dan Only",
+                      "metadataJson": { "rankMode": "RANK_RANGE", "minRank": "2nd Dan", "maxRank": "2nd Dan" }
+                    }
+                  ]
+                }
+              ]
+            }
+            """;
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validRangesPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.jobs[0].shifts", hasSize(3)));
+
+        // Inverted minRank > maxRank
+        String invertedRankRange = """
+            {
+              "title": "TKD Division Rank Range",
+              "publish": false,
+              "rankCategories": [
+                { "name": "Color Belt", "ranks": ["White", "Yellow", "Green"] },
+                { "name": "Black Belt", "ranks": ["1st Dan", "2nd Dan"] }
+              ],
+              "jobs": [
+                {
+                  "title": "Sparring",
+                  "rankSelectionMode": "CATEGORIES",
+                  "rankClasses": ["Color Belt", "Black Belt"],
+                  "shifts": [
+                    {
+                      "optionType": "GENERAL",
+                      "label": "Inverted",
+                      "metadataJson": { "minRank": "1st Dan", "maxRank": "Green" }
+                    }
+                  ]
+                }
+              ]
+            }
+            """;
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(invertedRankRange))
+                .andExpect(status().isBadRequest());
+
+        // Rank outside event's eligible ranks
+        String rankOutsideEvent = """
+            {
+              "title": "TKD Division Rank Range",
+              "publish": false,
+              "rankCategories": [
+                { "name": "Color Belt", "ranks": ["White", "Yellow", "Green"] },
+                { "name": "Black Belt", "ranks": ["1st Dan", "2nd Dan"] }
+              ],
+              "jobs": [
+                {
+                  "title": "Sparring",
+                  "rankSelectionMode": "CATEGORIES",
+                  "rankClasses": ["Black Belt"],
+                  "shifts": [
+                    {
+                      "optionType": "GENERAL",
+                      "label": "Outside Event",
+                      "metadataJson": { "minRank": "White", "maxRank": "1st Dan" }
+                    }
+                  ]
+                }
+              ]
+            }
+            """;
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(rankOutsideEvent))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void divisionCategoryRangeValidatesAgainstEventModeAndOrder() throws Exception {
+        UUID formId = createTournamentForm("tkd-div-cat-range", "TKD Division Category Range");
+
+        // Valid category range on CATEGORIES event
+        String validCatRange = """
+            {
+              "title": "TKD Division Category Range",
+              "publish": false,
+              "rankCategories": [
+                { "name": "Novice", "ranks": ["White", "Yellow"] },
+                { "name": "Intermediate", "ranks": ["Green", "Blue"] },
+                { "name": "Black Belt", "ranks": ["1st Dan"] }
+              ],
+              "jobs": [
+                {
+                  "title": "Sparring",
+                  "rankSelectionMode": "CATEGORIES",
+                  "rankClasses": ["Novice", "Intermediate", "Black Belt"],
+                  "shifts": [
+                    {
+                      "optionType": "GENERAL",
+                      "label": "Color Belts",
+                      "metadataJson": {
+                        "rankMode": "CATEGORY_RANGE",
+                        "minRankCategory": "Novice",
+                        "maxRankCategory": "Intermediate"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+            """;
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validCatRange))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.minRankCategory", is("Novice")))
+                .andExpect(jsonPath("$.jobs[0].shifts[0].metadataJson.maxRankCategory", is("Intermediate")));
+
+        // Reject category range when event is in RANKS mode
+        String catRangeOnRanksEvent = """
+            {
+              "title": "TKD Division Category Range",
+              "publish": false,
+              "rankCategories": [
+                { "name": "Novice", "ranks": ["White", "Yellow"] },
+                { "name": "Black Belt", "ranks": ["1st Dan"] }
+              ],
+              "jobs": [
+                {
+                  "title": "Sparring",
+                  "rankSelectionMode": "RANKS",
+                  "ranks": ["White", "1st Dan"],
+                  "shifts": [
+                    {
+                      "optionType": "GENERAL",
+                      "label": "Invalid Cat Range",
+                      "metadataJson": {
+                        "rankMode": "CATEGORY_RANGE",
+                        "minRankCategory": "Novice",
+                        "maxRankCategory": "Black Belt"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+            """;
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(catRangeOnRanksEvent))
+                .andExpect(status().isBadRequest());
+
+        // Reject inverted minRankCategory > maxRankCategory
+        String invertedCatRange = """
+            {
+              "title": "TKD Division Category Range",
+              "publish": false,
+              "rankCategories": [
+                { "name": "Novice", "ranks": ["White", "Yellow"] },
+                { "name": "Black Belt", "ranks": ["1st Dan"] }
+              ],
+              "jobs": [
+                {
+                  "title": "Sparring",
+                  "rankSelectionMode": "CATEGORIES",
+                  "rankClasses": ["Novice", "Black Belt"],
+                  "shifts": [
+                    {
+                      "optionType": "GENERAL",
+                      "label": "Inverted Cat Range",
+                      "metadataJson": {
+                        "minRankCategory": "Black Belt",
+                        "maxRankCategory": "Novice"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+            """;
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(invertedCatRange))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void tournamentDivisionLegacyRankCategoryRejectsRankOutsideSelectedCategory() throws Exception {
         UUID formId = createTournamentForm("tkd-invalid-div-rank", "TKD Invalid Division Rank");
 
         String wrongCategoryRankPayload = """
             {
               "title": "TKD Invalid Division Rank",
               "publish": false,
+              "rankCategories": [
+                { "name": "Color Belt", "ranks": ["White", "Yellow"] },
+                { "name": "Black Belt", "ranks": ["1st Dan"] }
+              ],
               "jobs": [
                 {
                   "title": "Sparring",
-                  "rankCategories": [
-                    { "name": "Color Belt", "ranks": ["White", "Yellow"] },
-                    { "name": "Black Belt", "ranks": ["1st Dan"] }
-                  ],
+                  "rankSelectionMode": "CATEGORIES",
+                  "rankClasses": ["Color Belt", "Black Belt"],
                   "shifts": [
                     {
                       "optionType": "GENERAL",

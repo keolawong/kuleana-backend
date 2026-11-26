@@ -32,6 +32,7 @@ public class AdminFormSaveRequestDto {
     private JsonNode logicRulesJson;
     private JsonNode configJson;
     private JsonNode cutoffWindowsJson;
+    private List<RankCategoryDto> rankCategories;
 
     @Valid
     private List<AdminJobCreateRequestDto> jobs;

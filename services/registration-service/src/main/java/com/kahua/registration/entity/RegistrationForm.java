@@ -1,9 +1,14 @@
 package com.kahua.registration.entity;
 
+import com.kahua.registration.dto.RankCategoryDto;
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 @Entity
@@ -55,6 +60,11 @@ public class RegistrationForm {
     @Builder.Default
     private Boolean isActive = true;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "rank_categories_json", nullable = false)
+    @Builder.Default
+    private List<RankCategoryDto> rankCategoriesJson = new ArrayList<>();
+
     @Column(name = "created_at_utc", nullable = false, updatable = false)
     private OffsetDateTime createdAtUtc;
 
@@ -68,6 +78,7 @@ public class RegistrationForm {
         if (updatedAtUtc == null) updatedAtUtc = now;
         if (isActive == null) isActive = true;
         if (eventTimezone == null || eventTimezone.isBlank()) eventTimezone = "America/Denver";
+        if (rankCategoriesJson == null) rankCategoriesJson = new ArrayList<>();
     }
 
     @PreUpdate

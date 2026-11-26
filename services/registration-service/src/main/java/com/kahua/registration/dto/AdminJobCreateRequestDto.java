@@ -27,6 +27,7 @@ public class AdminJobCreateRequestDto {
     private String externalJobRef;
     private Integer minAge;
     private Integer maxAge;
+    private String rankSelectionMode;
     private List<String> ranks;
     private List<String> rankClasses;
     private List<RankCategoryDto> rankCategories;

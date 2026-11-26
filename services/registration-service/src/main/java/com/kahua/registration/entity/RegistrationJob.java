@@ -62,11 +62,16 @@ public class RegistrationJob {
     @Column(name = "rank_categories_json", nullable = false)
     private JsonNode rankCategoriesJson;
 
+    @Column(name = "rank_selection_mode", nullable = false, length = 32)
+    @Builder.Default
+    private String rankSelectionMode = "CATEGORIES";
+
     @PrePersist
     protected void onCreate() {
         if (sortOrder == null) sortOrder = 0;
         if (ranksJson == null) ranksJson = JsonNodeFactory.instance.arrayNode();
         if (rankClassesJson == null) rankClassesJson = JsonNodeFactory.instance.arrayNode();
         if (rankCategoriesJson == null) rankCategoriesJson = JsonNodeFactory.instance.arrayNode();
+        if (rankSelectionMode == null || rankSelectionMode.isBlank()) rankSelectionMode = "CATEGORIES";
     }
 }

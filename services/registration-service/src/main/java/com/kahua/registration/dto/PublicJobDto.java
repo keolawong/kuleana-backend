@@ -21,6 +21,7 @@ public class PublicJobDto {
     private Integer sortOrder;
     private Integer minAge;
     private Integer maxAge;
+    private String rankSelectionMode;
     private List<String> ranks;
     private List<String> rankClasses;
     private List<RankCategoryDto> rankCategories;

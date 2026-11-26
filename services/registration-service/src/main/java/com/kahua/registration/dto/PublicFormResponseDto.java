@@ -39,6 +39,7 @@ public class PublicFormResponseDto {
     private JsonNode logicRulesJson;
     private JsonNode configJson;
     private JsonNode cutoffWindowsJson;
+    private List<RankCategoryDto> rankCategories;
     private CutoffWindowResultDto activeWindow;
     private List<PublicJobDto> jobs;
     private List<PublicOptionDto> options;
