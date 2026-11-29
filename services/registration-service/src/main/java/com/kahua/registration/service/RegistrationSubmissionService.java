@@ -701,7 +701,11 @@ public class RegistrationSubmissionService {
         Set<String> currentRoles = new LinkedHashSet<>(baseRoles != null ? baseRoles : List.of());
         List<String> earnedQuestionRoles = List.of();
         ConditionalLogicEvaluator.EvaluationResult eval = null;
-        JsonNode effectiveSchema = RegistrationFormService.withTournamentRankField(form, version.getSchemaJson(), objectMapper);
+        List<RegistrationOption> versionOptions = form.getFormMode() == FormMode.COMPETITION_CATEGORIES
+                ? optionRepository.findByFormVersionIdOrderBySortOrderAsc(version.getId())
+                : List.of();
+        JsonNode effectiveSchema = RegistrationFormService.withTournamentAutoFields(
+                form, versionOptions, version.getSchemaJson(), objectMapper);
 
         for (int i = 0; i < 10; i++) {
             eval = conditionalLogicEvaluator.evaluateAndSanitize(
@@ -737,6 +741,7 @@ public class RegistrationSubmissionService {
                     true,
                     currentRoles);
             validateTournamentRankAnswer(form, eval.sanitizedAnswers());
+            validateTournamentWeightAndHeightAnswers(form, versionOptions, eval.sanitizedAnswers());
         }
 
         return new ConvergedEvaluationResult(eval, List.copyOf(currentRoles), earnedQuestionRoles);
@@ -1038,6 +1043,47 @@ public class RegistrationSubmissionService {
             throw new IllegalArgumentException(
                     "Selected rank '" + submittedRank + "' is not one of the tournament's configured ranks.");
         }
+    }
+
+    private void validateTournamentWeightAndHeightAnswers(
+            RegistrationForm form,
+            List<RegistrationOption> versionOptions,
+            JsonNode sanitizedAnswers) {
+        if (form == null || form.getFormMode() != FormMode.COMPETITION_CATEGORIES) {
+            return;
+        }
+        RegistrationFormService.DivisionAutoCriteria criteria =
+                RegistrationFormService.resolveDivisionAutoCriteria(versionOptions);
+        if (criteria.usesWeight()) {
+            String weightVal = findAnswerText(sanitizedAnswers, "weight", "Weight");
+            if (weightVal == null) {
+                throw new IllegalArgumentException("Weight is required for this tournament registration.");
+            }
+            try {
+                if (Double.parseDouble(weightVal) < 0) {
+                    throw new IllegalArgumentException("Weight cannot be negative.");
+                }
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("Weight must be a valid number.");
+            }
+        }
+        if (criteria.usesHeight()) {
+            String heightVal = findAnswerText(sanitizedAnswers, "height", "Height");
+            if (heightVal == null) {
+                throw new IllegalArgumentException("Height is required for this tournament registration.");
+            }
+        }
+    }
+
+    private String findAnswerText(JsonNode sanitizedAnswers, String... keys) {
+        if (sanitizedAnswers == null || !sanitizedAnswers.isObject()) return null;
+        for (String key : keys) {
+            if (sanitizedAnswers.hasNonNull(key)) {
+                String val = sanitizedAnswers.get(key).asText("").trim();
+                if (!val.isEmpty()) return val;
+            }
+        }
+        return null;
     }
 
     private List<SignedAgreementResponseDto> mapAgreements(List<SignedAgreement> signed) {

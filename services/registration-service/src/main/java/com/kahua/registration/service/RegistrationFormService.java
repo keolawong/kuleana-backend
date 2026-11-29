@@ -196,7 +196,7 @@ public class RegistrationFormService {
                 .map(this::toAgreementTemplateDto)
                 .toList();
 
-        JsonNode schemaWithRank = withTournamentRankField(form, versionToLoad.getSchemaJson(), objectMapper);
+        JsonNode schemaWithRank = withTournamentAutoFields(form, allOptions, versionToLoad.getSchemaJson(), objectMapper);
         JsonNode sanitizedSchema = conditionalLogicEvaluator.stripHiddenFieldsFromSchema(
                 schemaWithRank, versionToLoad.getLogicRulesJson(), deliveryRoles, isAdminPreview);
 
@@ -1375,12 +1375,51 @@ public class RegistrationFormService {
         return a != null ? a : b;
     }
 
-    static JsonNode withTournamentRankField(RegistrationForm form, JsonNode schemaJson, ObjectMapper objectMapper) {
+    record DivisionAutoCriteria(boolean usesWeight, boolean usesHeight) {}
+
+    static DivisionAutoCriteria resolveDivisionAutoCriteria(List<RegistrationOption> options) {
+        boolean usesWeight = false;
+        boolean usesHeight = false;
+        if (options != null) {
+            for (RegistrationOption opt : options) {
+                JsonNode meta = opt != null ? opt.getMetadataJson() : null;
+                if (meta == null || !meta.isObject()) continue;
+                if (!usesWeight && (hasNonBlankMeta(meta, "minWeight")
+                        || hasNonBlankMeta(meta, "maxWeight")
+                        || hasNonBlankMeta(meta, "min_weight")
+                        || hasNonBlankMeta(meta, "max_weight")
+                        || hasNonBlankMeta(meta, "weight"))) {
+                    usesWeight = true;
+                }
+                if (!usesHeight && (hasNonBlankMeta(meta, "height")
+                        || hasNonBlankMeta(meta, "minHeight")
+                        || hasNonBlankMeta(meta, "maxHeight"))) {
+                    usesHeight = true;
+                }
+                if (usesWeight && usesHeight) break;
+            }
+        }
+        return new DivisionAutoCriteria(usesWeight, usesHeight);
+    }
+
+    private static boolean hasNonBlankMeta(JsonNode meta, String key) {
+        if (!meta.hasNonNull(key)) return false;
+        JsonNode node = meta.get(key);
+        if (node.isNumber()) return true;
+        return !node.asText("").trim().isEmpty();
+    }
+
+    static JsonNode withTournamentAutoFields(
+            RegistrationForm form,
+            List<RegistrationOption> options,
+            JsonNode schemaJson,
+            ObjectMapper objectMapper) {
         if (form == null || form.getFormMode() != FormMode.COMPETITION_CATEGORIES) {
             return schemaJson;
         }
         List<String> ranks = resolveTournamentRanksList(form);
-        if (ranks.isEmpty()) {
+        DivisionAutoCriteria criteria = resolveDivisionAutoCriteria(options);
+        if (ranks.isEmpty() && !criteria.usesWeight() && !criteria.usesHeight()) {
             return schemaJson;
         }
         ObjectNode root = (schemaJson != null && schemaJson.isObject())
@@ -1389,34 +1428,70 @@ public class RegistrationFormService {
         ArrayNode fields = root.has("fields") && root.get("fields").isArray()
                 ? (ArrayNode) root.get("fields")
                 : root.putArray("fields");
-        boolean hasRankField = false;
+
+        if (!ranks.isEmpty()) {
+            boolean hasRankField = false;
+            for (JsonNode field : fields) {
+                String id = field.path("id").asText("").trim();
+                String sysKey = field.path("systemKey").asText("").trim();
+                String label = field.path("label").asText("").trim();
+                if ("rank".equalsIgnoreCase(id) || "rank".equalsIgnoreCase(sysKey) || "rank".equalsIgnoreCase(label)) {
+                    if (field.isObject()) {
+                        ObjectNode obj = (ObjectNode) field;
+                        obj.put("required", true);
+                        ArrayNode opts = obj.putArray("options");
+                        ranks.forEach(opts::add);
+                    }
+                    hasRankField = true;
+                    break;
+                }
+            }
+            if (!hasRankField) {
+                ObjectNode rankField = objectMapper.createObjectNode();
+                rankField.put("id", "rank");
+                rankField.put("systemKey", "rank");
+                rankField.put("type", "select");
+                rankField.put("label", "Rank");
+                rankField.put("required", true);
+                ArrayNode opts = rankField.putArray("options");
+                ranks.forEach(opts::add);
+                fields.add(rankField);
+            }
+        }
+
+        if (criteria.usesWeight()) {
+            ensureSimpleAutoField(fields, objectMapper, "weight", "Weight", "number");
+        }
+        if (criteria.usesHeight()) {
+            ensureSimpleAutoField(fields, objectMapper, "height", "Height", "text");
+        }
+        return root;
+    }
+
+    private static void ensureSimpleAutoField(
+            ArrayNode fields,
+            ObjectMapper objectMapper,
+            String key,
+            String label,
+            String type) {
         for (JsonNode field : fields) {
             String id = field.path("id").asText("").trim();
             String sysKey = field.path("systemKey").asText("").trim();
-            String label = field.path("label").asText("").trim();
-            if ("rank".equalsIgnoreCase(id) || "rank".equalsIgnoreCase(sysKey) || "rank".equalsIgnoreCase(label)) {
+            String fieldLabel = field.path("label").asText("").trim();
+            if (key.equalsIgnoreCase(id) || key.equalsIgnoreCase(sysKey) || label.equalsIgnoreCase(fieldLabel)) {
                 if (field.isObject()) {
-                    ObjectNode obj = (ObjectNode) field;
-                    obj.put("required", true);
-                    ArrayNode opts = obj.putArray("options");
-                    ranks.forEach(opts::add);
+                    ((ObjectNode) field).put("required", true);
                 }
-                hasRankField = true;
-                break;
+                return;
             }
         }
-        if (!hasRankField) {
-            ObjectNode rankField = objectMapper.createObjectNode();
-            rankField.put("id", "rank");
-            rankField.put("systemKey", "rank");
-            rankField.put("type", "select");
-            rankField.put("label", "Rank");
-            rankField.put("required", true);
-            ArrayNode opts = rankField.putArray("options");
-            ranks.forEach(opts::add);
-            fields.add(rankField);
-        }
-        return root;
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("id", key);
+        node.put("systemKey", key);
+        node.put("type", type);
+        node.put("label", label);
+        node.put("required", true);
+        fields.add(node);
     }
 
     static List<String> resolveTournamentRanksList(RegistrationForm form) {
