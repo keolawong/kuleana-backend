@@ -2,6 +2,7 @@ package com.kahua.registration.service;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import com.kahua.registration.dto.*;
 import com.kahua.registration.entity.*;
@@ -20,6 +21,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -194,8 +196,9 @@ public class RegistrationFormService {
                 .map(this::toAgreementTemplateDto)
                 .toList();
 
+        JsonNode schemaWithRank = withTournamentRankField(form, versionToLoad.getSchemaJson(), objectMapper);
         JsonNode sanitizedSchema = conditionalLogicEvaluator.stripHiddenFieldsFromSchema(
-                versionToLoad.getSchemaJson(), versionToLoad.getLogicRulesJson(), deliveryRoles, isAdminPreview);
+                schemaWithRank, versionToLoad.getLogicRulesJson(), deliveryRoles, isAdminPreview);
 
         Integer publishedVersion = versionRepository.findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(form.getId(), 0)
                 .map(RegistrationFormVersion::getVersion)
@@ -1370,6 +1373,73 @@ public class RegistrationFormService {
 
     private String firstNonBlank(String a, String b) {
         return a != null ? a : b;
+    }
+
+    static JsonNode withTournamentRankField(RegistrationForm form, JsonNode schemaJson, ObjectMapper objectMapper) {
+        if (form == null || form.getFormMode() != FormMode.COMPETITION_CATEGORIES) {
+            return schemaJson;
+        }
+        List<String> ranks = resolveTournamentRanksList(form);
+        if (ranks.isEmpty()) {
+            return schemaJson;
+        }
+        ObjectNode root = (schemaJson != null && schemaJson.isObject())
+                ? ((ObjectNode) schemaJson).deepCopy()
+                : objectMapper.createObjectNode();
+        ArrayNode fields = root.has("fields") && root.get("fields").isArray()
+                ? (ArrayNode) root.get("fields")
+                : root.putArray("fields");
+        boolean hasRankField = false;
+        for (JsonNode field : fields) {
+            String id = field.path("id").asText("").trim();
+            String sysKey = field.path("systemKey").asText("").trim();
+            String label = field.path("label").asText("").trim();
+            if ("rank".equalsIgnoreCase(id) || "rank".equalsIgnoreCase(sysKey) || "rank".equalsIgnoreCase(label)) {
+                if (field.isObject()) {
+                    ObjectNode obj = (ObjectNode) field;
+                    obj.put("required", true);
+                    ArrayNode opts = obj.putArray("options");
+                    ranks.forEach(opts::add);
+                }
+                hasRankField = true;
+                break;
+            }
+        }
+        if (!hasRankField) {
+            ObjectNode rankField = objectMapper.createObjectNode();
+            rankField.put("id", "rank");
+            rankField.put("systemKey", "rank");
+            rankField.put("type", "select");
+            rankField.put("label", "Rank");
+            rankField.put("required", true);
+            ArrayNode opts = rankField.putArray("options");
+            ranks.forEach(opts::add);
+            fields.add(rankField);
+        }
+        return root;
+    }
+
+    static List<String> resolveTournamentRanksList(RegistrationForm form) {
+        if (form.getRanksJson() != null && !form.getRanksJson().isEmpty()) {
+            return form.getRanksJson().stream()
+                    .filter(Objects::nonNull)
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .toList();
+        }
+        if (form.getRankCategoriesJson() != null && !form.getRankCategoriesJson().isEmpty()) {
+            LinkedHashSet<String> deduped = new LinkedHashSet<>();
+            for (RankCategoryDto cat : form.getRankCategoriesJson()) {
+                if (cat == null || cat.getRanks() == null) continue;
+                for (String r : cat.getRanks()) {
+                    if (r != null && !r.trim().isEmpty()) {
+                        deduped.add(r.trim());
+                    }
+                }
+            }
+            return List.copyOf(deduped);
+        }
+        return List.of();
     }
 
     private Integer intOrNull(JsonNode node, String... fields) {

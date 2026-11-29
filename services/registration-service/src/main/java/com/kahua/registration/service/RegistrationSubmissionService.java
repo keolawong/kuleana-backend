@@ -701,10 +701,11 @@ public class RegistrationSubmissionService {
         Set<String> currentRoles = new LinkedHashSet<>(baseRoles != null ? baseRoles : List.of());
         List<String> earnedQuestionRoles = List.of();
         ConditionalLogicEvaluator.EvaluationResult eval = null;
+        JsonNode effectiveSchema = RegistrationFormService.withTournamentRankField(form, version.getSchemaJson(), objectMapper);
 
         for (int i = 0; i < 10; i++) {
             eval = conditionalLogicEvaluator.evaluateAndSanitize(
-                    version.getSchemaJson(),
+                    effectiveSchema,
                     version.getLogicRulesJson(),
                     version.getConfigJson(),
                     form.getEventTimezone(),
@@ -727,7 +728,7 @@ public class RegistrationSubmissionService {
 
         if (enforceRequired) {
             eval = conditionalLogicEvaluator.evaluateAndSanitize(
-                    version.getSchemaJson(),
+                    effectiveSchema,
                     version.getLogicRulesJson(),
                     version.getConfigJson(),
                     form.getEventTimezone(),
@@ -735,6 +736,7 @@ public class RegistrationSubmissionService {
                     rawAnswers,
                     true,
                     currentRoles);
+            validateTournamentRankAnswer(form, eval.sanitizedAnswers());
         }
 
         return new ConvergedEvaluationResult(eval, List.copyOf(currentRoles), earnedQuestionRoles);
@@ -1004,6 +1006,37 @@ public class RegistrationSubmissionService {
             return LocalDate.parse(normalized);
         } catch (DateTimeParseException e) {
             throw new IllegalArgumentException("Invalid date of birth format: " + text);
+        }
+    }
+
+    private void validateTournamentRankAnswer(RegistrationForm form, JsonNode sanitizedAnswers) {
+        if (form == null || form.getFormMode() != FormMode.COMPETITION_CATEGORIES) {
+            return;
+        }
+        List<String> allowedRanks = RegistrationFormService.resolveTournamentRanksList(form);
+        if (allowedRanks.isEmpty()) {
+            return;
+        }
+        String submittedRank = null;
+        if (sanitizedAnswers != null && sanitizedAnswers.isObject()) {
+            for (String key : List.of("rank", "Rank")) {
+                if (sanitizedAnswers.hasNonNull(key)) {
+                    String val = sanitizedAnswers.get(key).asText("").trim();
+                    if (!val.isEmpty()) {
+                        submittedRank = val;
+                        break;
+                    }
+                }
+            }
+        }
+        if (submittedRank == null) {
+            throw new IllegalArgumentException("Rank is required for this tournament registration.");
+        }
+        final String rankLower = submittedRank.toLowerCase(Locale.ROOT);
+        boolean matches = allowedRanks.stream().anyMatch(r -> r.toLowerCase(Locale.ROOT).equals(rankLower));
+        if (!matches) {
+            throw new IllegalArgumentException(
+                    "Selected rank '" + submittedRank + "' is not one of the tournament's configured ranks.");
         }
     }
 
