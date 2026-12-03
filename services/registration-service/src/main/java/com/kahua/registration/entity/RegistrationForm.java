@@ -49,6 +49,9 @@ public class RegistrationForm {
     @Column(name = "external_event_id", length = 255)
     private String externalEventId;
 
+    @Column(name = "tournament_id")
+    private UUID tournamentId;
+
     @Column(name = "event_timezone", nullable = false, length = 100)
     @Builder.Default
     private String eventTimezone = "America/Denver";
