@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface TournamentModuleRepository extends JpaRepository<TournamentModule, UUID> {
+    List<TournamentModule> findByOrgIdAndIsActiveTrueOrderByNameAsc(UUID orgId);
     List<TournamentModule> findByTournamentIdAndOrgIdAndIsActiveTrueOrderByNameAsc(UUID tournamentId, UUID orgId);
     List<TournamentModule> findByTournamentIdAndOrgIdOrderByNameAsc(UUID tournamentId, UUID orgId);
     Optional<TournamentModule> findByIdAndOrgId(UUID id, UUID orgId);

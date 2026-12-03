@@ -42,16 +42,19 @@ public class BracketController {
         UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
         List<DivisionRun> runs = divisionRunRepository
             .findByTournamentIdAndOrgIdAndIsActiveTrueOrderBySequenceOrderAsc(tournamentId, orgId);
-        List<Map<String, Object>> payload = runs.stream().map(run -> {
-            List<CompetitorEntry> comps = competitorEntryRepository.findByDivisionRunIdOrderBySeedAsc(run.getId());
-            List<MatchOrHeat> matches = matchOrHeatRepository
-                .findByDivisionRunIdOrderByMatchOrderAscRoundNumberAscPositionInRoundAsc(run.getId());
-            return Map.<String, Object>of(
-                "bracket", run,
-                "competitorCount", comps.size(),
-                "matchCount", matches.size()
-            );
-        }).toList();
+        Map<UUID, Long> compCounts = new java.util.HashMap<>();
+        for (Object[] row : competitorEntryRepository.countByDivisionRunIdForOrg(orgId)) {
+            compCounts.put((UUID) row[0], ((Number) row[1]).longValue());
+        }
+        Map<UUID, Long> matchCounts = new java.util.HashMap<>();
+        for (Object[] row : matchOrHeatRepository.countByDivisionRunIdForOrg(orgId)) {
+            matchCounts.put((UUID) row[0], ((Number) row[1]).longValue());
+        }
+        List<Map<String, Object>> payload = runs.stream().map(run -> Map.<String, Object>of(
+            "bracket", run,
+            "competitorCount", compCounts.getOrDefault(run.getId(), 0L),
+            "matchCount", matchCounts.getOrDefault(run.getId(), 0L)
+        )).toList();
         return ResponseEntity.ok(payload);
     }
 

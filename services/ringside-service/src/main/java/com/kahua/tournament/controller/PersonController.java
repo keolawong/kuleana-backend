@@ -3,9 +3,17 @@ package com.kahua.tournament.controller;
 import com.kahua.tournament.entity.ModuleCompetitor;
 import com.kahua.tournament.entity.Person;
 import com.kahua.tournament.entity.PersonRole;
+import com.kahua.tournament.entity.Rank;
+import com.kahua.tournament.entity.School;
+import com.kahua.tournament.entity.TournamentCollectionItem;
+import com.kahua.tournament.entity.TournamentModule;
 import com.kahua.tournament.repository.ModuleCompetitorRepository;
 import com.kahua.tournament.repository.PersonRepository;
 import com.kahua.tournament.repository.PersonRoleRepository;
+import com.kahua.tournament.repository.RankRepository;
+import com.kahua.tournament.repository.SchoolRepository;
+import com.kahua.tournament.repository.TournamentCollectionItemRepository;
+import com.kahua.tournament.repository.TournamentModuleRepository;
 import com.kuleanasystems.security.TenantSecurityUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -15,9 +23,12 @@ import org.springframework.web.bind.annotation.*;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/tournaments")
@@ -28,35 +39,107 @@ public class PersonController {
     private final PersonRepository personRepository;
     private final PersonRoleRepository personRoleRepository;
     private final ModuleCompetitorRepository moduleCompetitorRepository;
+    private final TournamentModuleRepository moduleRepository;
+    private final SchoolRepository schoolRepository;
+    private final RankRepository rankRepository;
+    private final TournamentCollectionItemRepository collectionItemRepository;
 
     @GetMapping("/persons")
-    public ResponseEntity<List<Person>> listPersons(
+    public ResponseEntity<List<Map<String, Object>>> listPersons(
+        @RequestParam(value = "tournamentId", required = false) UUID tournamentId,
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
         UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
-        return ResponseEntity.ok(personRepository.findByOrgIdAndIsActiveTrueOrderByLastNameAscFirstNameAsc(orgId));
+        List<Person> persons = personRepository.findByOrgIdAndIsActiveTrueOrderByLastNameAscFirstNameAsc(orgId);
+        return ResponseEntity.ok(enrichPersons(orgId, tournamentId, persons));
     }
 
     @GetMapping("/persons/search")
-    public ResponseEntity<List<Person>> searchPersons(
+    public ResponseEntity<List<Map<String, Object>>> searchPersons(
         @RequestParam("q") String query,
+        @RequestParam(value = "tournamentId", required = false) UUID tournamentId,
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
         UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
-        return ResponseEntity.ok(personRepository.searchActiveByOrgId(orgId, query == null ? "" : query.trim()));
+        List<Person> persons = personRepository.searchActiveByOrgId(orgId, query == null ? "" : query.trim());
+        return ResponseEntity.ok(enrichPersons(orgId, tournamentId, persons));
     }
 
     @GetMapping("/persons/{personId}")
-    public ResponseEntity<Person> getPerson(
+    public ResponseEntity<Map<String, Object>> getPerson(
         @PathVariable UUID personId,
+        @RequestParam(value = "tournamentId", required = false) UUID tournamentId,
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
         UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
-        return ResponseEntity.ok(personRepository.findByIdAndOrgId(personId, orgId)
-            .orElseThrow(() -> new IllegalArgumentException("Person not found")));
+        Person person = personRepository.findByIdAndOrgId(personId, orgId)
+            .orElseThrow(() -> new IllegalArgumentException("Person not found"));
+        return ResponseEntity.ok(enrichPersons(orgId, tournamentId, List.of(person)).get(0));
+    }
+
+    private List<Map<String, Object>> enrichPersons(UUID orgId, UUID tournamentId, List<Person> persons) {
+        if (persons.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, String> schoolNames = schoolRepository.findByOrgIdOrderByNameAsc(orgId).stream()
+            .collect(Collectors.toMap(
+                School::getId,
+                s -> s.getDisplayName() != null && !s.getDisplayName().isBlank() ? s.getDisplayName() : s.getName(),
+                (a, b) -> a
+            ));
+        Map<UUID, String> rankNames = rankRepository.findByOrgIdOrderByDisplayOrderAsc(orgId).stream()
+            .collect(Collectors.toMap(Rank::getId, Rank::getDisplayText, (a, b) -> a));
+        Map<UUID, String> genderNames = collectionItemRepository.findByOrgIdAndIsActiveTrue(orgId).stream()
+            .collect(Collectors.toMap(TournamentCollectionItem::getId, TournamentCollectionItem::getDisplayText, (a, b) -> a));
+
+        List<TournamentModule> modules = tournamentId != null
+            ? moduleRepository.findByTournamentIdAndOrgIdAndIsActiveTrueOrderByNameAsc(tournamentId, orgId)
+            : moduleRepository.findByOrgIdAndIsActiveTrueOrderByNameAsc(orgId);
+        Map<UUID, TournamentModule> moduleMap = modules.stream()
+            .collect(Collectors.toMap(TournamentModule::getId, m -> m, (a, b) -> a));
+
+        Map<UUID, List<Map<String, Object>>> personEvents = new LinkedHashMap<>();
+        for (ModuleCompetitor mc : moduleCompetitorRepository.findByOrgIdAndIsActiveTrue(orgId)) {
+            TournamentModule mod = moduleMap.get(mc.getModuleId());
+            if (mod == null) continue;
+            Map<String, Object> ev = new LinkedHashMap<>();
+            ev.put("id", mod.getId());
+            ev.put("name", mod.getName());
+            ev.put("displayName", mod.getDisplayName() != null ? mod.getDisplayName() : mod.getName());
+            ev.put("tournamentId", mod.getTournamentId());
+            personEvents.computeIfAbsent(mc.getPersonId(), k -> new ArrayList<>()).add(ev);
+        }
+
+        List<Map<String, Object>> enriched = new ArrayList<>(persons.size());
+        for (Person p : persons) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", p.getId());
+            row.put("orgId", p.getOrgId());
+            row.put("sourceSubmissionId", p.getSourceSubmissionId());
+            row.put("schoolId", p.getSchoolId());
+            row.put("schoolName", p.getSchoolId() != null ? schoolNames.get(p.getSchoolId()) : null);
+            row.put("rankId", p.getRankId());
+            row.put("rankName", p.getRankId() != null ? rankNames.get(p.getRankId()) : null);
+            row.put("genderItemId", p.getGenderItemId());
+            row.put("genderName", p.getGenderItemId() != null ? genderNames.get(p.getGenderItemId()) : null);
+            row.put("firstName", p.getFirstName());
+            row.put("lastName", p.getLastName());
+            row.put("email", p.getEmail());
+            row.put("dateOfBirth", p.getDateOfBirth());
+            row.put("weight", p.getWeight());
+            row.put("height", p.getHeight());
+            row.put("membershipId", p.getMembershipId());
+            row.put("isActive", p.isActive());
+            row.put("infoChangedAckAtUtc", p.getInfoChangedAckAtUtc());
+            row.put("createdAtUtc", p.getCreatedAtUtc());
+            row.put("updatedAtUtc", p.getUpdatedAtUtc());
+            row.put("events", personEvents.getOrDefault(p.getId(), List.of()));
+            enriched.add(row);
+        }
+        return enriched;
     }
 
     @PostMapping("/persons")
