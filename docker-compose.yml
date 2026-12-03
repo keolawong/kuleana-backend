@@ -122,14 +122,14 @@ services:
     networks:
       - kuleana-net
 
-  # Registration Service (Spring Boot 4 / Java 25 - Targets Neon Dev Branch registration schema)
-  registration-service:
+  # Intake Service (Spring Boot 4 / Java 25 - Targets Neon Dev Branch registration schema)
+  intake-service:
     build:
       context: .
       dockerfile: docker/Dockerfile.service
       args:
-        SERVICE_NAME: registration-service
-    container_name: kuleana-registration-service
+        SERVICE_NAME: intake-service
+    container_name: kuleana-intake-service
     ports:
       - "8084:8084"
     environment:
@@ -154,6 +154,7 @@ services:
     networks:
       kuleana-net:
         aliases:
+          - intake-service
           - registration-service
 
   # Kuleana Assets Frontend (Vite / React / Nginx)
@@ -194,18 +195,18 @@ services:
       - "3003:80"
     depends_on:
       - auth-service
-      - registration-service
+      - intake-service
     networks:
       - kuleana-net
 
-  # Tournament Runner Service (Spring Boot 4 / Java 25 - Targets Neon Dev Branch tournament schema)
-  tournament-service:
+  # Ringside Service (Spring Boot 4 / Java 25 - Targets Neon Dev Branch tournament schema)
+  ringside-service:
     build:
       context: .
       dockerfile: docker/Dockerfile.service
       args:
-        SERVICE_NAME: tournament-service
-    container_name: kuleana-tournament-service
+        SERVICE_NAME: ringside-service
+    container_name: kuleana-ringside-service
     ports:
       - "8085:8085"
     environment:
@@ -228,10 +229,11 @@ services:
       APP_JWTSECRET: ${JWT_SECRET:-404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
       SECURITY_CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:3003,http://localhost:3004,http://localhost:5173,http://127.0.0.1:5173,http://localhost:8081,http://localhost:8082,http://localhost:8083,http://localhost:8084,http://localhost:8085
       TOURNAMENT_MODE: ${TOURNAMENT_MODE:-CLOUD}
-      REGISTRATION_BASE_URL: http://registration-service:8084
+      REGISTRATION_BASE_URL: http://intake-service:8084
     networks:
       kuleana-net:
         aliases:
+          - ringside-service
           - tournament-service
 
   # Ringside Tournament Runner Frontend (Vite / React / Nginx)
@@ -244,8 +246,8 @@ services:
       - "3004:80"
     depends_on:
       - auth-service
-      - registration-service
-      - tournament-service
+      - intake-service
+      - ringside-service
     networks:
       - kuleana-net
 
