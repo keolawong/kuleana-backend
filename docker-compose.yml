@@ -184,12 +184,12 @@ services:
     networks:
       - kuleana-net
 
-  # Kuleana Universal Registration Frontend (Vite / React / Nginx)
-  kule-register:
+  # Kuleana Intake Frontend (Vite / React / Nginx)
+  intake:
     build:
       context: ../kuleana-frontend
-      dockerfile: docker/Dockerfile.register
-    container_name: kuleana-register-ui
+      dockerfile: docker/Dockerfile.intake
+    container_name: kuleana-intake-ui
     ports:
       - "3003:80"
     depends_on:
@@ -234,12 +234,12 @@ services:
         aliases:
           - tournament-service
 
-  # Kuleana Tournament Runner Frontend (Vite / React / Nginx)
-  kule-tournament:
+  # Ringside Tournament Runner Frontend (Vite / React / Nginx)
+  ringside:
     build:
       context: ../kuleana-frontend
-      dockerfile: docker/Dockerfile.tournament
-    container_name: kuleana-tournament-ui
+      dockerfile: docker/Dockerfile.ringside
+    container_name: kuleana-ringside-ui
     ports:
       - "3004:80"
     depends_on:
