@@ -11,6 +11,8 @@ import com.kahua.tournament.service.BracketResultService;
 import com.kahua.tournament.service.BracketService;
 import com.kuleanasystems.security.TenantSecurityUtil;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
@@ -34,14 +36,15 @@ public class BracketController {
     private final MatchOrHeatRepository matchOrHeatRepository;
 
     @GetMapping("/{tournamentId}/brackets")
-    public ResponseEntity<List<Map<String, Object>>> listBrackets(
+    public ResponseEntity<?> listBrackets(
         @PathVariable UUID tournamentId,
+        @RequestParam(value = "page", required = false) Integer page,
+        @RequestParam(value = "size", required = false) Integer size,
+        @RequestParam(value = "q", required = false) String q,
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
         UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
-        List<DivisionRun> runs = divisionRunRepository
-            .findByTournamentIdAndOrgIdAndIsActiveTrueOrderBySequenceOrderAsc(tournamentId, orgId);
         Map<UUID, Long> compCounts = new java.util.HashMap<>();
         for (Object[] row : competitorEntryRepository.countByDivisionRunIdForOrg(orgId)) {
             compCounts.put((UUID) row[0], ((Number) row[1]).longValue());
@@ -50,6 +53,28 @@ public class BracketController {
         for (Object[] row : matchOrHeatRepository.countByDivisionRunIdForOrg(orgId)) {
             matchCounts.put((UUID) row[0], ((Number) row[1]).longValue());
         }
+
+        if (page != null || size != null) {
+            int p = Math.max(0, page != null ? page : 0);
+            int s = Math.min(200, Math.max(1, size != null ? size : 50));
+            String trimmedQ = q == null ? "" : q.trim();
+            Page<DivisionRun> runPage = divisionRunRepository.searchActiveBrackets(tournamentId, orgId, trimmedQ, PageRequest.of(p, s));
+            List<Map<String, Object>> items = runPage.getContent().stream().map(run -> Map.<String, Object>of(
+                "bracket", run,
+                "competitorCount", compCounts.getOrDefault(run.getId(), 0L),
+                "matchCount", matchCounts.getOrDefault(run.getId(), 0L)
+            )).toList();
+            return ResponseEntity.ok(Map.of(
+                "items", items,
+                "page", runPage.getNumber(),
+                "size", runPage.getSize(),
+                "totalElements", runPage.getTotalElements(),
+                "totalPages", runPage.getTotalPages()
+            ));
+        }
+
+        List<DivisionRun> runs = divisionRunRepository
+            .findByTournamentIdAndOrgIdAndIsActiveTrueOrderBySequenceOrderAsc(tournamentId, orgId);
         List<Map<String, Object>> payload = runs.stream().map(run -> Map.<String, Object>of(
             "bracket", run,
             "competitorCount", compCounts.getOrDefault(run.getId(), 0L),

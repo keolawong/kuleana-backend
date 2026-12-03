@@ -16,6 +16,8 @@ import com.kahua.tournament.repository.TournamentCollectionItemRepository;
 import com.kahua.tournament.repository.TournamentModuleRepository;
 import com.kuleanasystems.security.TenantSecurityUtil;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
@@ -45,13 +47,34 @@ public class PersonController {
     private final TournamentCollectionItemRepository collectionItemRepository;
 
     @GetMapping("/persons")
-    public ResponseEntity<List<Map<String, Object>>> listPersons(
+    public ResponseEntity<?> listPersons(
         @RequestParam(value = "tournamentId", required = false) UUID tournamentId,
+        @RequestParam(value = "page", required = false) Integer page,
+        @RequestParam(value = "size", required = false) Integer size,
+        @RequestParam(value = "q", required = false) String q,
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
         UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
-        List<Person> persons = personRepository.findByOrgIdAndIsActiveTrueOrderByLastNameAscFirstNameAsc(orgId);
+        String trimmedQ = q == null ? "" : q.trim();
+        if (page != null || size != null) {
+            int p = Math.max(0, page != null ? page : 0);
+            int s = Math.min(200, Math.max(1, size != null ? size : 50));
+            PageRequest pageable = PageRequest.of(p, s);
+            Page<Person> personPage = trimmedQ.isEmpty()
+                ? personRepository.findByOrgIdAndIsActiveTrueOrderByLastNameAscFirstNameAsc(orgId, pageable)
+                : personRepository.searchActiveByOrgId(orgId, trimmedQ, pageable);
+            return ResponseEntity.ok(Map.of(
+                "items", enrichPersons(orgId, tournamentId, personPage.getContent()),
+                "page", personPage.getNumber(),
+                "size", personPage.getSize(),
+                "totalElements", personPage.getTotalElements(),
+                "totalPages", personPage.getTotalPages()
+            ));
+        }
+        List<Person> persons = trimmedQ.isEmpty()
+            ? personRepository.findByOrgIdAndIsActiveTrueOrderByLastNameAscFirstNameAsc(orgId)
+            : personRepository.searchActiveByOrgId(orgId, trimmedQ);
         return ResponseEntity.ok(enrichPersons(orgId, tournamentId, persons));
     }
 
