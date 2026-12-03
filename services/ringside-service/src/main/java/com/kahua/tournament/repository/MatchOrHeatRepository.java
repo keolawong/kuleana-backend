@@ -17,4 +17,7 @@ public interface MatchOrHeatRepository extends JpaRepository<MatchOrHeat, UUID> 
 
     @Query("SELECT m.divisionRunId, COUNT(m) FROM MatchOrHeat m WHERE m.orgId = :orgId GROUP BY m.divisionRunId")
     List<Object[]> countByDivisionRunIdForOrg(@Param("orgId") UUID orgId);
+
+    @Query("SELECT m.divisionRunId, COUNT(m) FROM MatchOrHeat m WHERE m.divisionRunId IN :runIds GROUP BY m.divisionRunId")
+    List<Object[]> countByDivisionRunIdIn(@Param("runIds") List<UUID> runIds);
 }

@@ -17,4 +17,7 @@ public interface CompetitorEntryRepository extends JpaRepository<CompetitorEntry
 
     @Query("SELECT c.divisionRunId, COUNT(c) FROM CompetitorEntry c WHERE c.orgId = :orgId GROUP BY c.divisionRunId")
     List<Object[]> countByDivisionRunIdForOrg(@Param("orgId") UUID orgId);
+
+    @Query("SELECT c.divisionRunId, COUNT(c) FROM CompetitorEntry c WHERE c.divisionRunId IN :runIds GROUP BY c.divisionRunId")
+    List<Object[]> countByDivisionRunIdIn(@Param("runIds") List<UUID> runIds);
 }
