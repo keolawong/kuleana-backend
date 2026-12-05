@@ -17,6 +17,7 @@ import java.util.UUID;
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class PublicOptionDto {
     private UUID id;
+    private UUID subOperationId;
     private String optionType;
     private String label;
     private String jobTitle;

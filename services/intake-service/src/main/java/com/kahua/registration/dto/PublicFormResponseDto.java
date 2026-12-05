@@ -48,4 +48,8 @@ public class PublicFormResponseDto {
     private List<String> activeRoles;
     private String appliedLinkCode;
     private List<RegistrationRoleDto> availableRoles;
+    private List<SubOperationDto> subOperations;
+    private List<RegistrationFeeDto> fees;
+    private List<RegistrationMerchandiseDto> merchandise;
+    private RegistrationTaxConfigDto taxConfig;
 }

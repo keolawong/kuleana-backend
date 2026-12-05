@@ -1,6 +1,7 @@
 package com.kahua.registration.dto;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import jakarta.validation.Valid;
 import tools.jackson.databind.JsonNode;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -21,6 +22,8 @@ public class SubmissionDraftRequestDto {
     private JsonNode participantProfile;
     private JsonNode answers;
     private List<UUID> selectedOptionIds;
+    @Valid
+    private List<MerchandiseLineItemRequestDto> merchandiseItems;
     private String expectedWindowId;
     private String linkCode;
     private List<SignedAgreementRequestDto> signedAgreements;

@@ -58,6 +58,14 @@ public class RegistrationSubmission {
     @Column(name = "fee_snapshot_json", nullable = false)
     private JsonNode feeSnapshotJson;
 
+    @Column(name = "total_fee_cents", nullable = false)
+    @Builder.Default
+    private Integer totalFeeCents = 0;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "pricing_breakdown_json")
+    private JsonNode pricingBreakdownJson;
+
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "active_roles_json", nullable = false)
     private JsonNode activeRolesJson;
@@ -103,6 +111,7 @@ public class RegistrationSubmission {
         if (paymentStatus == null) paymentStatus = PaymentStatus.NOT_REQUIRED;
         if (syncStatus == null) syncStatus = SyncStatus.PENDING;
         if (status == null) status = SubmissionStatus.DRAFT;
+        if (totalFeeCents == null) totalFeeCents = 0;
         if (activeRolesJson == null) activeRolesJson = JsonNodeFactory.instance.arrayNode();
     }
 

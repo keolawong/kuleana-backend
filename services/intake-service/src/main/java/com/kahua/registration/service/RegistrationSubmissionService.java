@@ -41,13 +41,30 @@ public class RegistrationSubmissionService {
     private final SignedAgreementRepository signedAgreementRepository;
     private final RegistrationAuditLogRepository auditLogRepository;
     private final RegistrationOutboxRepository outboxRepository;
+    private final RegistrationMerchandiseRepository merchandiseRepository;
+    private final RegistrationSubmissionMerchandiseRepository submissionMerchandiseRepository;
     private final ConditionalLogicEvaluator conditionalLogicEvaluator;
     private final CutoffWindowEvaluator cutoffWindowEvaluator;
     private final EsignAgreementService esignAgreementService;
     private final RegistrationRoleService registrationRoleService;
+    private final PayStructurePricingService payStructurePricingService;
     private final CloudTasksService cloudTasksService;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+
+    @Transactional(readOnly = true)
+    public PricingBreakdownDto quotePricing(String slug, String currentUserId, PricingQuoteRequestDto req) {
+        RegistrationForm form = formRepository.findBySlugAndIsActiveTrue(slug)
+                .orElseThrow(() -> new EntityNotFoundException("Registration form not found: " + slug));
+        RegistrationFormVersion version = versionRepository.findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(form.getId(), 0)
+                .orElseThrow(() -> new EntityNotFoundException("No published version for form: " + slug));
+        return payStructurePricingService.calculateQuote(
+                version,
+                req.getSelectedOptionIds(),
+                req.getMerchandiseItems(),
+                currentUserId,
+                req.getParticipantEmail());
+    }
 
     @Transactional
     public PublicSubmissionResponseDto saveDraft(String slug, String currentUserId, SubmissionDraftRequestDto req) {
@@ -73,6 +90,12 @@ public class RegistrationSubmissionService {
                 false);
 
         String participantKey = resolveParticipantKey(req.getParticipantKey(), currentUserId, req.getParticipantProfile());
+        PricingBreakdownDto breakdown = payStructurePricingService.calculateQuote(
+                version,
+                req.getSelectedOptionIds(),
+                req.getMerchandiseItems(),
+                currentUserId,
+                extractEmail(req.getParticipantProfile()));
 
         RegistrationSubmission submission = RegistrationSubmission.builder()
                 .orgId(form.getOrgId())
@@ -86,14 +109,17 @@ public class RegistrationSubmissionService {
                 .appliedWindowId(activeWindow != null ? activeWindow.getWindowId() : null)
                 .feeSnapshotJson(activeWindow != null && activeWindow.getFeeTier() != null
                         ? activeWindow.getFeeTier() : objectMapper.createObjectNode())
+                .totalFeeCents(breakdown.getGrandTotalCents())
+                .pricingBreakdownJson(objectMapper.valueToTree(breakdown))
                 .activeRolesJson(objectMapper.valueToTree(conv.finalActiveRoles()))
                 .appliedLinkCode(resolved.appliedLinkCode())
-                .paymentStatus(PaymentStatus.NOT_REQUIRED)
+                .paymentStatus(breakdown.getGrandTotalCents() > 0 ? PaymentStatus.PENDING : PaymentStatus.NOT_REQUIRED)
                 .syncStatus(SyncStatus.PENDING)
                 .status(SubmissionStatus.DRAFT)
                 .build();
 
         RegistrationSubmission saved = submissionRepository.save(submission);
+        persistSubmissionMerchandise(saved, breakdown);
         return toPublicDto(saved);
     }
 
@@ -206,6 +232,7 @@ public class RegistrationSubmissionService {
 
         // Reserve capacity atomically
         List<UUID> optionIds = req.getSelectedOptionIds() != null ? req.getSelectedOptionIds() : List.of();
+        List<RegistrationOption> selectedOptions = new ArrayList<>();
         boolean anyWaitlisted = false;
         Set<String> allowedOptionIds = activeWindow != null && activeWindow.getAvailableOptionIds() != null
                 ? Set.copyOf(activeWindow.getAvailableOptionIds())
@@ -239,12 +266,26 @@ public class RegistrationSubmissionService {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Option is full: " + option.getLabel());
             }
 
+            selectedOptions.add(option);
             selectionRepository.save(RegistrationSubmissionSelection.builder()
                     .submission(submission)
                     .option(option)
                     .status(selStatus)
                     .build());
         }
+
+        // Calculate pricing & persist merchandise
+        PricingBreakdownDto breakdown = payStructurePricingService.calculateQuoteForOptions(
+                version,
+                selectedOptions,
+                req.getMerchandiseItems(),
+                submission.getAccountUserId(),
+                extractEmail(submission.getParticipantProfileJson()),
+                submission.getId());
+        submission.setTotalFeeCents(breakdown.getGrandTotalCents());
+        submission.setPricingBreakdownJson(objectMapper.valueToTree(breakdown));
+        submission.setPaymentStatus(breakdown.getGrandTotalCents() > 0 ? PaymentStatus.PENDING : PaymentStatus.NOT_REQUIRED);
+        persistSubmissionMerchandise(submission, breakdown);
 
         // Verify & persist ESIGN agreements
         esignAgreementService.verifyAndPersistSignatures(
@@ -430,6 +471,13 @@ public class RegistrationSubmissionService {
 
         List<RegistrationSubmissionSelection> activeSelections = selectionRepository
                 .findBySubmissionIdAndStatus(submissionId, SelectionStatus.ACTIVE);
+        CancellationRepriceResultDto repriceResult = null;
+        if (submission.getStatus() != SubmissionStatus.DRAFT && !activeSelections.isEmpty()) {
+            List<UUID> cancelledOptIds = activeSelections.stream()
+                    .map(s -> s.getOption().getId())
+                    .toList();
+            repriceResult = payStructurePricingService.computeCancellationReprice(submission, cancelledOptIds);
+        }
         for (RegistrationSubmissionSelection sel : activeSelections) {
             sel.setStatus(SelectionStatus.CANCELLED);
             selectionRepository.save(sel);
@@ -440,7 +488,8 @@ public class RegistrationSubmissionService {
         submission.setCancelledAtUtc(OffsetDateTime.now(clock));
         RegistrationSubmission saved = submissionRepository.save(submission);
 
-        writeAuditLog(saved.getOrgId(), saved.getId(), currentUserId, "CANCEL", null, null);
+        writeAuditLog(saved.getOrgId(), saved.getId(), currentUserId, "CANCEL", null,
+                repriceResult != null ? objectMapper.valueToTree(repriceResult) : null);
         enqueueOutbox(saved, "SUBMISSION_CANCELLED");
 
         return toPublicDto(saved);
@@ -626,6 +675,9 @@ public class RegistrationSubmissionService {
                 .answersJson(s.getAnswersJson())
                 .appliedWindowId(s.getAppliedWindowId())
                 .feeSnapshotJson(s.getFeeSnapshotJson())
+                .totalFeeCents(s.getTotalFeeCents())
+                .pricingBreakdown(parsePricingBreakdown(s.getPricingBreakdownJson()))
+                .merchandiseItems(mapSubmissionMerchandise(s.getId()))
                 .paymentStatus(s.getPaymentStatus())
                 .status(s.getStatus())
                 .confirmationCode(s.getConfirmationCode())
@@ -657,6 +709,9 @@ public class RegistrationSubmissionService {
                 .adminFieldsJson(s.getAdminFieldsJson())
                 .appliedWindowId(s.getAppliedWindowId())
                 .feeSnapshotJson(s.getFeeSnapshotJson())
+                .totalFeeCents(s.getTotalFeeCents())
+                .pricingBreakdown(parsePricingBreakdown(s.getPricingBreakdownJson()))
+                .merchandiseItems(mapSubmissionMerchandise(s.getId()))
                 .paymentStatus(s.getPaymentStatus())
                 .syncStatus(s.getSyncStatus())
                 .status(s.getStatus())
@@ -686,6 +741,61 @@ public class RegistrationSubmissionService {
                 .toList();
     }
 
+    private void persistSubmissionMerchandise(RegistrationSubmission submission, PricingBreakdownDto breakdown) {
+        submissionMerchandiseRepository.deleteBySubmissionId(submission.getId());
+        if (breakdown == null || breakdown.getMerchandiseLines() == null || breakdown.getMerchandiseLines().isEmpty()) {
+            return;
+        }
+        for (PricingBreakdownDto.MerchandiseLinePricingDto line : breakdown.getMerchandiseLines()) {
+            RegistrationMerchandise merchRef = merchandiseRepository.getReferenceById(line.getMerchandiseId());
+            submissionMerchandiseRepository.save(RegistrationSubmissionMerchandise.builder()
+                    .submission(submission)
+                    .merchandise(merchRef)
+                    .subOperationId(line.getSubOperationId())
+                    .variantLabel(line.getVariantLabel())
+                    .quantity(line.getQuantity())
+                    .unitPriceCents(line.getUnitPriceCents())
+                    .lineTotalCents(line.getLineTotalCents())
+                    .isTaxable(line.isTaxable())
+                    .build());
+        }
+    }
+
+    private List<SubmissionMerchandiseResponseDto> mapSubmissionMerchandise(UUID submissionId) {
+        return submissionMerchandiseRepository.findBySubmissionId(submissionId).stream()
+                .map(m -> SubmissionMerchandiseResponseDto.builder()
+                        .id(m.getId())
+                        .merchandiseId(m.getMerchandise().getId())
+                        .merchandiseName(m.getMerchandise().getName())
+                        .subOperationId(m.getSubOperationId())
+                        .variantLabel(m.getVariantLabel())
+                        .quantity(m.getQuantity())
+                        .unitPriceCents(m.getUnitPriceCents())
+                        .lineTotalCents(m.getLineTotalCents())
+                        .isTaxable(m.getIsTaxable())
+                        .build())
+                .toList();
+    }
+
+    private PricingBreakdownDto parsePricingBreakdown(JsonNode json) {
+        if (json == null || json.isNull() || json.isMissingNode()) {
+            return null;
+        }
+        try {
+            return objectMapper.treeToValue(json, PricingBreakdownDto.class);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private String extractEmail(JsonNode profileJson) {
+        if (profileJson == null || !profileJson.isObject()) {
+            return null;
+        }
+        String email = profileJson.path("email").asText("").trim();
+        return email.isEmpty() ? null : email;
+    }
+
     private record ConvergedEvaluationResult(
             ConditionalLogicEvaluator.EvaluationResult eval,
             List<String> finalActiveRoles,
@@ -705,7 +815,7 @@ public class RegistrationSubmissionService {
                 ? optionRepository.findByFormVersionIdOrderBySortOrderAsc(version.getId())
                 : List.of();
         JsonNode effectiveSchema = RegistrationFormService.withTournamentAutoFields(
-                form, versionOptions, version.getSchemaJson(), objectMapper);
+                form, versionOptions, version.getSchemaJson(), version.getConfigJson(), objectMapper);
 
         for (int i = 0; i < 10; i++) {
             eval = conditionalLogicEvaluator.evaluateAndSanitize(
@@ -741,7 +851,7 @@ public class RegistrationSubmissionService {
                     true,
                     currentRoles);
             validateTournamentRankAnswer(form, eval.sanitizedAnswers());
-            validateTournamentWeightAndHeightAnswers(form, versionOptions, eval.sanitizedAnswers());
+            validateTournamentWeightAndHeightAnswers(form, versionOptions, version.getConfigJson(), eval.sanitizedAnswers());
         }
 
         return new ConvergedEvaluationResult(eval, List.copyOf(currentRoles), earnedQuestionRoles);
@@ -1045,15 +1155,16 @@ public class RegistrationSubmissionService {
         }
     }
 
-    private void validateTournamentWeightAndHeightAnswers(
+    static void validateTournamentWeightAndHeightAnswers(
             RegistrationForm form,
             List<RegistrationOption> versionOptions,
+            JsonNode configJson,
             JsonNode sanitizedAnswers) {
         if (form == null || form.getFormMode() != FormMode.COMPETITION_CATEGORIES) {
             return;
         }
         RegistrationFormService.DivisionAutoCriteria criteria =
-                RegistrationFormService.resolveDivisionAutoCriteria(versionOptions);
+                RegistrationFormService.resolveAutoCriteria(versionOptions, configJson);
         if (criteria.usesWeight()) {
             String weightVal = findAnswerText(sanitizedAnswers, "weight", "Weight");
             if (weightVal == null) {
@@ -1075,7 +1186,7 @@ public class RegistrationSubmissionService {
         }
     }
 
-    private String findAnswerText(JsonNode sanitizedAnswers, String... keys) {
+    private static String findAnswerText(JsonNode sanitizedAnswers, String... keys) {
         if (sanitizedAnswers == null || !sanitizedAnswers.isObject()) return null;
         for (String key : keys) {
             if (sanitizedAnswers.hasNonNull(key)) {

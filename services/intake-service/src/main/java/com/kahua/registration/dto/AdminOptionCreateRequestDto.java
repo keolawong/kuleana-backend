@@ -16,6 +16,7 @@ import java.util.UUID;
 @AllArgsConstructor
 public class AdminOptionCreateRequestDto {
     private UUID jobId;
+    private UUID subOperationId;
 
     private String externalRefId;
 

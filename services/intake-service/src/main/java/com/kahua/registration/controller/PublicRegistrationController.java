@@ -45,6 +45,15 @@ public class PublicRegistrationController {
         return ResponseEntity.ok(formService.getPublicFormBySlug(slug, isAdminPreview, currentUserId, r, previewRoles));
     }
 
+    @PostMapping("/forms/{slug}/quote")
+    public ResponseEntity<PricingBreakdownDto> quotePricing(
+            @PathVariable String slug,
+            @Valid @RequestBody PricingQuoteRequestDto request,
+            Authentication auth) {
+        String currentUserId = (auth != null && auth.isAuthenticated()) ? auth.getName() : null;
+        return ResponseEntity.ok(submissionService.quotePricing(slug, currentUserId, request));
+    }
+
     @PostMapping("/forms/{slug}/drafts")
     public ResponseEntity<PublicSubmissionResponseDto> saveDraft(
             @PathVariable String slug,

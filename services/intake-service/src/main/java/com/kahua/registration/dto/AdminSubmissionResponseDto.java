@@ -29,6 +29,9 @@ public class AdminSubmissionResponseDto {
     private JsonNode adminFieldsJson;
     private String appliedWindowId;
     private JsonNode feeSnapshotJson;
+    private Integer totalFeeCents;
+    private PricingBreakdownDto pricingBreakdown;
+    private List<SubmissionMerchandiseResponseDto> merchandiseItems;
     private PaymentStatus paymentStatus;
     private SyncStatus syncStatus;
     private SubmissionStatus status;

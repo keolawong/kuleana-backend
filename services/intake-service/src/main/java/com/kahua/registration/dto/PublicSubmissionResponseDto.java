@@ -31,6 +31,9 @@ public class PublicSubmissionResponseDto {
     private JsonNode answersJson;
     private String appliedWindowId;
     private JsonNode feeSnapshotJson;
+    private Integer totalFeeCents;
+    private PricingBreakdownDto pricingBreakdown;
+    private List<SubmissionMerchandiseResponseDto> merchandiseItems;
     private PaymentStatus paymentStatus;
     private SubmissionStatus status;
     private String confirmationCode;

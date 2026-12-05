@@ -29,6 +29,10 @@ public class RegistrationOption {
     @JoinColumn(name = "job_id")
     private RegistrationJob job;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "sub_operation_id")
+    private RegistrationSubOperation subOperation;
+
     @Column(name = "sort_order", nullable = false)
     @Builder.Default
     private Integer sortOrder = 0;

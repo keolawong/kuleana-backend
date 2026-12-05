@@ -42,6 +42,11 @@ public class RegistrationFormService {
     private final CutoffWindowEvaluator cutoffWindowEvaluator;
     private final EsignAgreementService esignAgreementService;
     private final RegistrationRoleService registrationRoleService;
+    private final PayStructureAdminService payStructureAdminService;
+    private final RegistrationSubOperationRepository subOperationRepository;
+    private final RegistrationFeeRepository feeRepository;
+    private final RegistrationMerchandiseRepository merchandiseRepository;
+    private final RegistrationTaxConfigRepository taxConfigRepository;
     private final ObjectMapper objectMapper;
 
     @Transactional(readOnly = true)
@@ -196,7 +201,8 @@ public class RegistrationFormService {
                 .map(this::toAgreementTemplateDto)
                 .toList();
 
-        JsonNode schemaWithRank = withTournamentAutoFields(form, allOptions, versionToLoad.getSchemaJson(), objectMapper);
+        JsonNode schemaWithRank = withTournamentAutoFields(
+                form, allOptions, versionToLoad.getSchemaJson(), versionToLoad.getConfigJson(), objectMapper);
         JsonNode sanitizedSchema = conditionalLogicEvaluator.stripHiddenFieldsFromSchema(
                 schemaWithRank, versionToLoad.getLogicRulesJson(), deliveryRoles, isAdminPreview);
 
@@ -205,6 +211,20 @@ public class RegistrationFormService {
                 .orElse(null);
 
         Integer activeVersion = publishedVersion != null ? publishedVersion : (isAdminPreview ? 0 : null);
+
+        List<SubOperationDto> subOperations = subOperationRepository.findByFormVersionIdOrderBySortOrderAsc(versionToLoad.getId())
+                .stream().map(payStructureAdminService::toSubOpDto).toList();
+        List<RegistrationFeeDto> fees = (isAdminPreview
+                ? feeRepository.findByFormVersionIdOrderBySortOrderAsc(versionToLoad.getId())
+                : feeRepository.findByFormVersionIdAndIsActiveTrueOrderBySortOrderAsc(versionToLoad.getId()))
+                .stream().map(payStructureAdminService::toFeeDto).toList();
+        List<RegistrationMerchandiseDto> merchandise = (isAdminPreview
+                ? merchandiseRepository.findByFormVersionIdOrderBySortOrderAsc(versionToLoad.getId())
+                : merchandiseRepository.findByFormVersionIdAndIsActiveTrueOrderBySortOrderAsc(versionToLoad.getId()))
+                .stream().map(payStructureAdminService::toMerchandiseDto).toList();
+        RegistrationTaxConfigDto taxConfig = taxConfigRepository.findByFormVersionId(versionToLoad.getId())
+                .map(payStructureAdminService::toTaxConfigDto)
+                .orElse(null);
 
         return PublicFormResponseDto.builder()
                 .id(form.getId())
@@ -236,6 +256,10 @@ public class RegistrationFormService {
                 .activeRoles(filterRoles)
                 .appliedLinkCode(appliedLinkCode)
                 .availableRoles(availableRoles)
+                .subOperations(subOperations)
+                .fees(fees)
+                .merchandise(merchandise)
+                .taxConfig(taxConfig)
                 .build();
     }
 
@@ -323,10 +347,13 @@ public class RegistrationFormService {
                 .build();
 
         RegistrationFormVersion savedVersion = versionRepository.save(version);
-        saveJobsAndOptionsForVersion(savedVersion, req.getJobs(), req.getOptions());
+        RegistrationFormVersion draft = versionRepository.findByFormIdAndVersion(formId, 0).orElse(null);
+        Map<UUID, RegistrationSubOperation> clonedSubOpMap = draft != null
+                ? clonePayStructureFromVersion(draft, savedVersion)
+                : Map.of();
+        saveJobsAndOptionsForVersion(savedVersion, req.getJobs(), req.getOptions(), clonedSubOpMap);
 
         // Sync draft (version 0) to match published version
-        RegistrationFormVersion draft = versionRepository.findByFormIdAndVersion(formId, 0).orElse(null);
         if (draft == null) {
             draft = RegistrationFormVersion.builder().form(form).version(0).build();
         }
@@ -428,10 +455,13 @@ public class RegistrationFormService {
                         .cutoffWindowsJson(req.getCutoffWindowsJson() != null ? req.getCutoffWindowsJson() : objectMapper.createArrayNode())
                         .build();
                 RegistrationFormVersion savedVersion = versionRepository.save(version);
-                saveJobsAndOptionsForVersion(savedVersion, req.getJobs(), req.getOptions());
+                RegistrationFormVersion draft = versionRepository.findByFormIdAndVersion(formId, 0).orElse(null);
+                Map<UUID, RegistrationSubOperation> clonedSubOpMap = draft != null
+                        ? clonePayStructureFromVersion(draft, savedVersion)
+                        : Map.of();
+                saveJobsAndOptionsForVersion(savedVersion, req.getJobs(), req.getOptions(), clonedSubOpMap);
 
                 // Also update draft (version 0) to match the published version
-                RegistrationFormVersion draft = versionRepository.findByFormIdAndVersion(formId, 0).orElse(null);
                 if (draft == null) {
                     draft = RegistrationFormVersion.builder().form(form).version(0).build();
                 }
@@ -474,10 +504,97 @@ public class RegistrationFormService {
         return getAdminFormDetail(orgId, formId);
     }
 
+    private Map<UUID, RegistrationSubOperation> clonePayStructureFromVersion(
+            RegistrationFormVersion sourceVersion,
+            RegistrationFormVersion targetVersion) {
+        if (sourceVersion == null || targetVersion == null || sourceVersion.getId().equals(targetVersion.getId())) {
+            return Map.of();
+        }
+        Map<UUID, RegistrationSubOperation> subOpByOldId = new HashMap<>();
+        List<RegistrationSubOperation> sourceSubOps = subOperationRepository
+                .findByFormVersionIdOrderBySortOrderAsc(sourceVersion.getId());
+        for (RegistrationSubOperation src : sourceSubOps) {
+            RegistrationSubOperation copy = subOperationRepository.save(RegistrationSubOperation.builder()
+                    .formVersion(targetVersion)
+                    .name(src.getName())
+                    .description(src.getDescription())
+                    .isDefault(src.getIsDefault())
+                    .sortOrder(src.getSortOrder())
+                    .payStructureType(src.getPayStructureType())
+                    .flatFeeCents(src.getFlatFeeCents())
+                    .perEventFeeCents(src.getPerEventFeeCents())
+                    .firstEventFeeCents(src.getFirstEventFeeCents())
+                    .additionalEventFeeCents(src.getAdditionalEventFeeCents())
+                    .build());
+            subOpByOldId.put(src.getId(), copy);
+        }
+
+        List<RegistrationFee> sourceFees = feeRepository.findByFormVersionIdOrderBySortOrderAsc(sourceVersion.getId());
+        for (RegistrationFee src : sourceFees) {
+            RegistrationSubOperation mappedSubOp = src.getSubOperation() != null
+                    ? subOpByOldId.get(src.getSubOperation().getId())
+                    : null;
+            feeRepository.save(RegistrationFee.builder()
+                    .formVersion(targetVersion)
+                    .subOperation(mappedSubOp)
+                    .name(src.getName())
+                    .description(src.getDescription())
+                    .feeType(src.getFeeType())
+                    .amountCents(src.getAmountCents())
+                    .percentageBps(src.getPercentageBps())
+                    .applyScope(src.getApplyScope())
+                    .isActive(src.getIsActive())
+                    .sortOrder(src.getSortOrder())
+                    .build());
+        }
+
+        List<RegistrationMerchandise> sourceMerch = merchandiseRepository
+                .findByFormVersionIdOrderBySortOrderAsc(sourceVersion.getId());
+        for (RegistrationMerchandise src : sourceMerch) {
+            RegistrationSubOperation mappedSubOp = src.getSubOperation() != null
+                    ? subOpByOldId.get(src.getSubOperation().getId())
+                    : null;
+            merchandiseRepository.save(RegistrationMerchandise.builder()
+                    .formVersion(targetVersion)
+                    .subOperation(mappedSubOp)
+                    .name(src.getName())
+                    .description(src.getDescription())
+                    .priceCents(src.getPriceCents())
+                    .imageUrl(src.getImageUrl())
+                    .variantsJson(src.getVariantsJson())
+                    .maxQuantityPerOrder(src.getMaxQuantityPerOrder())
+                    .isTaxable(src.getIsTaxable())
+                    .isActive(src.getIsActive())
+                    .sortOrder(src.getSortOrder())
+                    .build());
+        }
+
+        taxConfigRepository.findByFormVersionId(sourceVersion.getId()).ifPresent(srcTax ->
+                taxConfigRepository.save(RegistrationTaxConfig.builder()
+                        .formVersion(targetVersion)
+                        .eventsTaxEnabled(srcTax.getEventsTaxEnabled())
+                        .eventsTaxBps(srcTax.getEventsTaxBps())
+                        .eventsTaxLabel(srcTax.getEventsTaxLabel())
+                        .merchTaxEnabled(srcTax.getMerchTaxEnabled())
+                        .merchTaxBps(srcTax.getMerchTaxBps())
+                        .merchTaxLabel(srcTax.getMerchTaxLabel())
+                        .build()));
+
+        return subOpByOldId;
+    }
+
     private void saveJobsAndOptionsForVersion(
             RegistrationFormVersion version,
             List<AdminJobCreateRequestDto> jobDtos,
             List<AdminOptionCreateRequestDto> optionDtos) {
+        saveJobsAndOptionsForVersion(version, jobDtos, optionDtos, Map.of());
+    }
+
+    private void saveJobsAndOptionsForVersion(
+            RegistrationFormVersion version,
+            List<AdminJobCreateRequestDto> jobDtos,
+            List<AdminOptionCreateRequestDto> optionDtos,
+            Map<UUID, RegistrationSubOperation> subOpOverrides) {
         FormMode formMode = version.getForm() != null ? version.getForm().getFormMode() : null;
         boolean isTournamentMode = formMode == FormMode.COMPETITION_CATEGORIES;
         TournamentRankLadder tournamentLadder = isTournamentMode
@@ -650,8 +767,10 @@ public class RegistrationFormService {
                         normalizedRankClasses = normalizeStringList(jobDto.getRankClasses());
                     }
                 }
+                RegistrationSubOperation jobSubOp = resolveSubOpForVersion(jobDto.getSubOperationId(), subOpOverrides);
                 RegistrationJob savedJob = jobRepository.save(RegistrationJob.builder()
                         .formVersion(version)
+                        .subOperation(jobSubOp)
                         .title(jobDto.getTitle().trim())
                         .description(jobDto.getDescription())
                         .location(jobDto.getLocation())
@@ -680,7 +799,7 @@ public class RegistrationFormService {
                                     tournamentLadder,
                                     childDto);
                         }
-                        optionsToSave.add(buildOptionEntity(version, savedJob, childDto, j));
+                        optionsToSave.add(buildOptionEntity(version, savedJob, childDto, j, subOpOverrides));
                     }
                 }
             }
@@ -690,7 +809,7 @@ public class RegistrationFormService {
             for (int i = 0; i < optionDtos.size(); i++) {
                 AdminOptionCreateRequestDto optDto = optionDtos.get(i);
                 RegistrationJob linkedJob = optDto.getJobId() != null ? jobByInputId.get(optDto.getJobId()) : null;
-                optionsToSave.add(buildOptionEntity(version, linkedJob, optDto, i));
+                optionsToSave.add(buildOptionEntity(version, linkedJob, optDto, i, subOpOverrides));
             }
         }
 
@@ -699,11 +818,24 @@ public class RegistrationFormService {
         }
     }
 
+    private RegistrationSubOperation resolveSubOpForVersion(
+            UUID requestedSubOpId,
+            Map<UUID, RegistrationSubOperation> subOpOverrides) {
+        if (requestedSubOpId == null) {
+            return null;
+        }
+        if (subOpOverrides != null && subOpOverrides.containsKey(requestedSubOpId)) {
+            return subOpOverrides.get(requestedSubOpId);
+        }
+        return subOperationRepository.findById(requestedSubOpId).orElse(null);
+    }
+
     private RegistrationOption buildOptionEntity(
             RegistrationFormVersion version,
             RegistrationJob job,
             AdminOptionCreateRequestDto optDto,
-            int defaultSortOrder) {
+            int defaultSortOrder,
+            Map<UUID, RegistrationSubOperation> subOpOverrides) {
         ObjectNode meta = (optDto.getMetadataJson() != null && optDto.getMetadataJson().isObject())
                 ? (ObjectNode) optDto.getMetadataJson().deepCopy()
                 : objectMapper.createObjectNode();
@@ -726,9 +858,14 @@ public class RegistrationFormService {
             meta.put("feeCents", optDto.getFeeCents());
         }
 
+        RegistrationSubOperation optSubOp = optDto.getSubOperationId() != null
+                ? resolveSubOpForVersion(optDto.getSubOperationId(), subOpOverrides)
+                : (job != null ? job.getSubOperation() : null);
+
         return RegistrationOption.builder()
                 .formVersion(version)
                 .job(job)
+                .subOperation(optSubOp)
                 .externalRefId(optDto.getExternalRefId())
                 .optionType(optDto.getOptionType())
                 .label(optDto.getLabel())
@@ -938,6 +1075,7 @@ public class RegistrationFormService {
                 continue;
             }
             result.add(PublicJobDto.builder()
+                    .subOperationId(job.getSubOperation() != null ? job.getSubOperation().getId() : null)
                     .title(job.getTitle())
                     .description(job.getDescription())
                     .location(job.getLocation())
@@ -973,6 +1111,7 @@ public class RegistrationFormService {
 
         return PublicOptionDto.builder()
                 .id(opt.getId())
+                .subOperationId(opt.getSubOperation() != null ? opt.getSubOperation().getId() : null)
                 .optionType(opt.getOptionType())
                 .label(opt.getLabel())
                 .jobTitle(jobTitle)
@@ -1378,9 +1517,13 @@ public class RegistrationFormService {
     record DivisionAutoCriteria(boolean usesWeight, boolean usesHeight) {}
 
     static DivisionAutoCriteria resolveDivisionAutoCriteria(List<RegistrationOption> options) {
-        boolean usesWeight = false;
-        boolean usesHeight = false;
-        if (options != null) {
+        return resolveAutoCriteria(options, null);
+    }
+
+    static DivisionAutoCriteria resolveAutoCriteria(List<RegistrationOption> options, JsonNode configJson) {
+        boolean usesWeight = configBool(configJson, "requireWeight");
+        boolean usesHeight = configBool(configJson, "requireHeight");
+        if (options != null && (!usesWeight || !usesHeight)) {
             for (RegistrationOption opt : options) {
                 JsonNode meta = opt != null ? opt.getMetadataJson() : null;
                 if (meta == null || !meta.isObject()) continue;
@@ -1402,6 +1545,10 @@ public class RegistrationFormService {
         return new DivisionAutoCriteria(usesWeight, usesHeight);
     }
 
+    private static boolean configBool(JsonNode configJson, String key) {
+        return configJson != null && configJson.isObject() && configJson.path(key).asBoolean(false);
+    }
+
     private static boolean hasNonBlankMeta(JsonNode meta, String key) {
         if (!meta.hasNonNull(key)) return false;
         JsonNode node = meta.get(key);
@@ -1414,11 +1561,20 @@ public class RegistrationFormService {
             List<RegistrationOption> options,
             JsonNode schemaJson,
             ObjectMapper objectMapper) {
+        return withTournamentAutoFields(form, options, schemaJson, null, objectMapper);
+    }
+
+    static JsonNode withTournamentAutoFields(
+            RegistrationForm form,
+            List<RegistrationOption> options,
+            JsonNode schemaJson,
+            JsonNode configJson,
+            ObjectMapper objectMapper) {
         if (form == null || form.getFormMode() != FormMode.COMPETITION_CATEGORIES) {
             return schemaJson;
         }
         List<String> ranks = resolveTournamentRanksList(form);
-        DivisionAutoCriteria criteria = resolveDivisionAutoCriteria(options);
+        DivisionAutoCriteria criteria = resolveAutoCriteria(options, configJson);
         if (ranks.isEmpty() && !criteria.usesWeight() && !criteria.usesHeight()) {
             return schemaJson;
         }
@@ -1579,6 +1735,20 @@ public class RegistrationFormService {
                 .map(this::toAgreementTemplateDto)
                 .toList();
 
+        List<SubOperationDto> subOperations = contentVersion == null ? List.of()
+                : subOperationRepository.findByFormVersionIdOrderBySortOrderAsc(contentVersion.getId())
+                        .stream().map(payStructureAdminService::toSubOpDto).toList();
+        List<RegistrationFeeDto> fees = contentVersion == null ? List.of()
+                : feeRepository.findByFormVersionIdOrderBySortOrderAsc(contentVersion.getId())
+                        .stream().map(payStructureAdminService::toFeeDto).toList();
+        List<RegistrationMerchandiseDto> merchandise = contentVersion == null ? List.of()
+                : merchandiseRepository.findByFormVersionIdOrderBySortOrderAsc(contentVersion.getId())
+                        .stream().map(payStructureAdminService::toMerchandiseDto).toList();
+        RegistrationTaxConfigDto taxConfig = contentVersion == null ? null
+                : taxConfigRepository.findByFormVersionId(contentVersion.getId())
+                        .map(payStructureAdminService::toTaxConfigDto)
+                        .orElse(null);
+
         return PublicFormResponseDto.builder()
                 .id(form.getId())
                 .orgId(form.getOrgId())
@@ -1608,6 +1778,10 @@ public class RegistrationFormService {
                 .options(optionDtos)
                 .agreements(agreements)
                 .availableRoles(registrationRoleService.listRolesForForm(orgId, formId))
+                .subOperations(subOperations)
+                .fees(fees)
+                .merchandise(merchandise)
+                .taxConfig(taxConfig)
                 .build();
     }
 

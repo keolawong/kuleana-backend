@@ -23,6 +23,8 @@ public class SubmissionSubmitRequestDto {
     private JsonNode participantProfile;
     private JsonNode answers;
     private List<UUID> selectedOptionIds;
+    @Valid
+    private List<MerchandiseLineItemRequestDto> merchandiseItems;
     private String expectedWindowId;
     private String linkCode;
     private Boolean waitlistOnFull;
@@ -35,6 +37,9 @@ public class SubmissionSubmitRequestDto {
 
     @JsonAnySetter
     public void captureUnknownField(String key, Object value) {
+        if (this.unknownFields == null) {
+            this.unknownFields = new HashMap<>();
+        }
         this.unknownFields.put(key, value);
     }
 }

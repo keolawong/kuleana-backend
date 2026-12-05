@@ -16,6 +16,7 @@ import java.util.UUID;
 @AllArgsConstructor
 public class AdminJobCreateRequestDto {
     private UUID id;
+    private UUID subOperationId;
 
     @NotBlank
     private String title;

@@ -5,6 +5,7 @@ import com.kahua.registration.entity.AgreementTemplate;
 import com.kahua.registration.entity.FormAccountQuota;
 import com.kahua.registration.entity.RegistrationForm;
 import com.kahua.registration.entity.RegistrationFormVersion;
+import com.kahua.registration.service.PayStructureAdminService;
 import com.kahua.registration.service.QuestionCategoryService;
 import com.kahua.registration.service.RegistrationFormService;
 import com.kahua.registration.service.RegistrationRoleService;
@@ -32,6 +33,7 @@ public class AdminRegistrationController {
     private final RegistrationSubmissionService submissionService;
     private final RegistrationRoleService roleService;
     private final QuestionCategoryService questionCategoryService;
+    private final PayStructureAdminService payStructureAdminService;
 
     @GetMapping("/forms")
     public ResponseEntity<List<RegistrationForm>> listForms(
@@ -288,6 +290,173 @@ public class AdminRegistrationController {
         return questionCategoryService.deleteOrArchiveCategory(orgId, categoryId)
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.noContent().build());
+    }
+
+    // --- Sub-Operations ---
+
+    @GetMapping("/forms/{formId}/versions/{versionId}/sub-operations")
+    public ResponseEntity<List<SubOperationDto>> listSubOperations(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(payStructureAdminService.listSubOperations(orgId, formId, versionId));
+    }
+
+    @PostMapping("/forms/{formId}/versions/{versionId}/sub-operations")
+    public ResponseEntity<SubOperationDto> createSubOperation(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody AdminSubOperationRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(payStructureAdminService.createSubOperation(orgId, formId, versionId, request));
+    }
+
+    @PutMapping("/forms/{formId}/versions/{versionId}/sub-operations/{subOpId}")
+    public ResponseEntity<SubOperationDto> updateSubOperation(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @PathVariable UUID subOpId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody AdminSubOperationRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(payStructureAdminService.updateSubOperation(orgId, formId, versionId, subOpId, request));
+    }
+
+    @DeleteMapping("/forms/{formId}/versions/{versionId}/sub-operations/{subOpId}")
+    public ResponseEntity<Void> deleteSubOperation(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @PathVariable UUID subOpId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        payStructureAdminService.deleteSubOperation(orgId, formId, versionId, subOpId);
+        return ResponseEntity.noContent().build();
+    }
+
+    // --- Fees ---
+
+    @GetMapping("/forms/{formId}/versions/{versionId}/fees")
+    public ResponseEntity<List<RegistrationFeeDto>> listFees(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(payStructureAdminService.listFees(orgId, formId, versionId));
+    }
+
+    @PostMapping("/forms/{formId}/versions/{versionId}/fees")
+    public ResponseEntity<RegistrationFeeDto> createFee(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody AdminFeeRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(payStructureAdminService.createFee(orgId, formId, versionId, request));
+    }
+
+    @PutMapping("/forms/{formId}/versions/{versionId}/fees/{feeId}")
+    public ResponseEntity<RegistrationFeeDto> updateFee(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @PathVariable UUID feeId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody AdminFeeRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(payStructureAdminService.updateFee(orgId, formId, versionId, feeId, request));
+    }
+
+    @DeleteMapping("/forms/{formId}/versions/{versionId}/fees/{feeId}")
+    public ResponseEntity<Void> deleteFee(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @PathVariable UUID feeId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        payStructureAdminService.deleteFee(orgId, formId, versionId, feeId);
+        return ResponseEntity.noContent().build();
+    }
+
+    // --- Merchandise ---
+
+    @GetMapping("/forms/{formId}/versions/{versionId}/merchandise")
+    public ResponseEntity<List<RegistrationMerchandiseDto>> listMerchandise(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(payStructureAdminService.listMerchandise(orgId, formId, versionId));
+    }
+
+    @PostMapping("/forms/{formId}/versions/{versionId}/merchandise")
+    public ResponseEntity<RegistrationMerchandiseDto> createMerchandise(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody AdminMerchandiseRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(payStructureAdminService.createMerchandise(orgId, formId, versionId, request));
+    }
+
+    @PutMapping("/forms/{formId}/versions/{versionId}/merchandise/{merchId}")
+    public ResponseEntity<RegistrationMerchandiseDto> updateMerchandise(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @PathVariable UUID merchId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody AdminMerchandiseRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(payStructureAdminService.updateMerchandise(orgId, formId, versionId, merchId, request));
+    }
+
+    @DeleteMapping("/forms/{formId}/versions/{versionId}/merchandise/{merchId}")
+    public ResponseEntity<Void> deleteMerchandise(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @PathVariable UUID merchId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        payStructureAdminService.deleteMerchandise(orgId, formId, versionId, merchId);
+        return ResponseEntity.noContent().build();
+    }
+
+    // --- Tax Config ---
+
+    @GetMapping("/forms/{formId}/versions/{versionId}/tax-config")
+    public ResponseEntity<RegistrationTaxConfigDto> getTaxConfig(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(payStructureAdminService.getTaxConfig(orgId, formId, versionId));
+    }
+
+    @PutMapping("/forms/{formId}/versions/{versionId}/tax-config")
+    public ResponseEntity<RegistrationTaxConfigDto> upsertTaxConfig(
+            @PathVariable UUID formId,
+            @PathVariable UUID versionId,
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @Valid @RequestBody AdminTaxConfigRequestDto request,
+            Authentication auth) {
+        UUID orgId = resolveRequiredOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(payStructureAdminService.upsertTaxConfig(orgId, formId, versionId, request));
     }
 
     private UUID resolveRequiredOrgId(String orgIdHeader, Authentication auth) {

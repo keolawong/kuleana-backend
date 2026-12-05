@@ -25,6 +25,10 @@ public class RegistrationJob {
     @JoinColumn(name = "form_version_id", nullable = false)
     private RegistrationFormVersion formVersion;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "sub_operation_id")
+    private RegistrationSubOperation subOperation;
+
     @Column(nullable = false, length = 255)
     private String title;
 

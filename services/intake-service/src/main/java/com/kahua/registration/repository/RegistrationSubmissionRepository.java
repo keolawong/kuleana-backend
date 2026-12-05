@@ -19,4 +19,8 @@ public interface RegistrationSubmissionRepository extends JpaRepository<Registra
     long countByFormIdAndAccountUserIdAndStatusIn(UUID formId, String accountUserId, Collection<SubmissionStatus> statuses);
 
     long countByFormIdAndParticipantKeyAndStatusIn(UUID formId, String participantKey, Collection<SubmissionStatus> statuses);
+
+    List<RegistrationSubmission> findByFormIdAndAccountUserIdAndStatusIn(UUID formId, String accountUserId, Collection<SubmissionStatus> statuses);
+
+    List<RegistrationSubmission> findByFormIdAndStatusIn(UUID formId, Collection<SubmissionStatus> statuses);
 }
