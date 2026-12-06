@@ -50,7 +50,7 @@ services:
       SPRING_FLYWAY_SCHEMAS: "auth"
       SPRING_FLYWAY_DEFAULT_SCHEMA: "auth"
       APP_JWTSECRET: ${JWT_SECRET:-404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
-      SECURITY_CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:5173,http://127.0.0.1:5173,http://localhost:8081,http://localhost:8082,http://localhost:8083
+      SECURITY_CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:3003,http://localhost:3004,http://localhost:5173,http://127.0.0.1:5173,http://localhost:8081,http://localhost:8082,http://localhost:8083,http://localhost:8084,http://localhost:8085
     networks:
       kuleana-net:
         aliases:
@@ -84,7 +84,7 @@ services:
       SPRING_FLYWAY_SCHEMAS: "tracker"
       SPRING_FLYWAY_DEFAULT_SCHEMA: "tracker"
       APP_JWTSECRET: ${JWT_SECRET:-404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
-      SECURITY_CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:5173,http://127.0.0.1:5173,http://localhost:8081,http://localhost:8082,http://localhost:8083
+      SECURITY_CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:3003,http://localhost:3004,http://localhost:5173,http://127.0.0.1:5173,http://localhost:8081,http://localhost:8082,http://localhost:8083,http://localhost:8084,http://localhost:8085
     networks:
       kuleana-net:
         aliases:
@@ -122,6 +122,41 @@ services:
     networks:
       - kuleana-net
 
+  # Intake Service (Spring Boot 4 / Java 25 - Targets Neon Dev Branch registration schema)
+  intake-service:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.service
+      args:
+        SERVICE_NAME: intake-service
+    container_name: kuleana-intake-service
+    ports:
+      - "8084:8084"
+    environment:
+      PORT: 8084
+      SERVER_PORT: 8084
+      DB_HOST: ${DB_HOST:-ep-jolly-sky-akn41zbq-pooler.c-3.us-west-2.aws.neon.tech}
+      DB_NAME: ${DB_NAME:-neondb}
+      DB_SSLMODE: ${DB_SSLMODE:-require}
+      DB_MIGRATION_USER: ${DB_MIGRATION_USER:-neondb_owner}
+      DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:-npg_fc0e7qbFoQkW}
+      DB_APP_USER: ${DB_APP_USER:-kahua_tracker_rwd}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:-01S-0L1ph4nt5-crIt1c123-6lOtt1d34n-C4rr0t135t-pAn5p3rmy}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://${DB_HOST:-ep-jolly-sky-akn41zbq-pooler.c-3.us-west-2.aws.neon.tech}/${DB_NAME:-neondb}?sslmode=${DB_SSLMODE:-require}&currentSchema=registration
+      SPRING_FLYWAY_URL: jdbc:postgresql://${DB_HOST:-ep-jolly-sky-akn41zbq-pooler.c-3.us-west-2.aws.neon.tech}/${DB_NAME:-neondb}?sslmode=${DB_SSLMODE:-require}&currentSchema=registration
+      SPRING_FLYWAY_USER: ${DB_MIGRATION_USER:-neondb_owner}
+      SPRING_FLYWAY_PASSWORD: ${DB_MIGRATION_PASSWORD:-npg_fc0e7qbFoQkW}
+      SPRING_FLYWAY_ENABLED: "true"
+      SPRING_FLYWAY_SCHEMAS: "registration"
+      SPRING_FLYWAY_DEFAULT_SCHEMA: "registration"
+      APP_JWTSECRET: ${JWT_SECRET:-404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
+      SECURITY_CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:3003,http://localhost:3004,http://localhost:5173,http://127.0.0.1:5173,http://localhost:8081,http://localhost:8082,http://localhost:8083,http://localhost:8084,http://localhost:8085
+    networks:
+      kuleana-net:
+        aliases:
+          - intake-service
+          - registration-service
+
   # Kuleana Assets Frontend (Vite / React / Nginx)
   kule-assets:
     build:
@@ -147,6 +182,72 @@ services:
       - "3000:80"
     depends_on:
       - auth-service
+    networks:
+      - kuleana-net
+
+  # Kuleana Intake Frontend (Vite / React / Nginx)
+  intake:
+    build:
+      context: ../kuleana-frontend
+      dockerfile: docker/Dockerfile.intake
+    container_name: kuleana-intake-ui
+    ports:
+      - "3003:80"
+    depends_on:
+      - auth-service
+      - intake-service
+    networks:
+      - kuleana-net
+
+  # Ringside Service (Spring Boot 4 / Java 25 - Targets Neon Dev Branch tournament schema)
+  ringside-service:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.service
+      args:
+        SERVICE_NAME: ringside-service
+    container_name: kuleana-ringside-service
+    ports:
+      - "8085:8085"
+    environment:
+      PORT: 8085
+      SERVER_PORT: 8085
+      DB_HOST: ${DB_HOST:-ep-jolly-sky-akn41zbq-pooler.c-3.us-west-2.aws.neon.tech}
+      DB_NAME: ${DB_NAME:-neondb}
+      DB_SSLMODE: ${DB_SSLMODE:-require}
+      DB_MIGRATION_USER: ${DB_MIGRATION_USER:-neondb_owner}
+      DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:-npg_fc0e7qbFoQkW}
+      DB_APP_USER: ${DB_APP_USER:-kahua_tracker_rwd}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:-01S-0L1ph4nt5-crIt1c123-6lOtt1d34n-C4rr0t135t-pAn5p3rmy}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://${DB_HOST:-ep-jolly-sky-akn41zbq-pooler.c-3.us-west-2.aws.neon.tech}/${DB_NAME:-neondb}?sslmode=${DB_SSLMODE:-require}&currentSchema=tournament
+      SPRING_FLYWAY_URL: jdbc:postgresql://${DB_HOST:-ep-jolly-sky-akn41zbq-pooler.c-3.us-west-2.aws.neon.tech}/${DB_NAME:-neondb}?sslmode=${DB_SSLMODE:-require}&currentSchema=tournament
+      SPRING_FLYWAY_USER: ${DB_MIGRATION_USER:-neondb_owner}
+      SPRING_FLYWAY_PASSWORD: ${DB_MIGRATION_PASSWORD:-npg_fc0e7qbFoQkW}
+      SPRING_FLYWAY_ENABLED: "true"
+      SPRING_FLYWAY_SCHEMAS: "tournament"
+      SPRING_FLYWAY_DEFAULT_SCHEMA: "tournament"
+      APP_JWTSECRET: ${JWT_SECRET:-404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
+      SECURITY_CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:3003,http://localhost:3004,http://localhost:5173,http://127.0.0.1:5173,http://localhost:8081,http://localhost:8082,http://localhost:8083,http://localhost:8084,http://localhost:8085
+      TOURNAMENT_MODE: ${TOURNAMENT_MODE:-CLOUD}
+      REGISTRATION_BASE_URL: http://intake-service:8084
+    networks:
+      kuleana-net:
+        aliases:
+          - ringside-service
+          - tournament-service
+
+  # Ringside Tournament Runner Frontend (Vite / React / Nginx)
+  ringside:
+    build:
+      context: ../kuleana-frontend
+      dockerfile: docker/Dockerfile.ringside
+    container_name: kuleana-ringside-ui
+    ports:
+      - "3004:80"
+    depends_on:
+      - auth-service
+      - intake-service
+      - ringside-service
     networks:
       - kuleana-net
 

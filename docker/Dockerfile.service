@@ -7,7 +7,7 @@ RUN addgroup -S kuleana && adduser -S kuleana -G kuleana
 USER kuleana:kuleana
 
 # Copy pre-built bootJar artifact
-COPY services/${SERVICE_NAME}/build/libs/*-SNAPSHOT.jar app.jar
+COPY services/${SERVICE_NAME}/build/libs/${SERVICE_NAME}-*-SNAPSHOT.jar app.jar
 
 ENV SPRING_PROFILES_ACTIVE=local
 ENV JAVA_OPTS="-XX:+UseZGC -XX:+ZGenerational -Xms256m -Xmx512m"
