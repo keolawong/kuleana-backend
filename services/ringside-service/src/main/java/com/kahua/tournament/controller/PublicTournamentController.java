@@ -30,6 +30,7 @@ public class PublicTournamentController {
     private final ScoreEventRepository scoreEventRepository;
     private final BracketResultRepository bracketResultRepository;
     private final TournamentSseService sseService;
+    private final tools.jackson.databind.ObjectMapper objectMapper;
 
     public record PublicTournamentListItemDto(
         UUID tournamentId,
@@ -264,6 +265,7 @@ public class PublicTournamentController {
     }
 
     private PublicMatchSummaryDto toPublicMatch(MatchOrHeat m) {
+        com.kahua.tournament.service.MatchParticipantsHelper.normalizeMatch(m, objectMapper);
         return new PublicMatchSummaryDto(
             m.getId(),
             m.getRoundNumber(),

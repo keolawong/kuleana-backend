@@ -399,8 +399,8 @@ public class BracketService {
                 .status(isBye ? "BYE" : "PENDING")
                 .matchOrder(matchOrder++)
                 .matchIdentifier("R1-M" + pos)
-                .participantsJson(buildParticipantsJson(c1, c2, winnerId))
-                .clockStateJson(objectMapper.createObjectNode())
+                .participantsJson(buildParticipantsJson(c1, c2, winnerId, true))
+                .clockStateJson(defaultClockStateJson())
                 .build());
             currentRound.add(m);
             pos++;
@@ -436,8 +436,8 @@ public class BracketService {
                     .status(isBye ? "BYE" : "PENDING")
                     .matchOrder(matchOrder++)
                     .matchIdentifier("R" + r + "-M" + pos)
-                    .participantsJson(buildParticipantsJson(c1, c2, winnerId))
-                    .clockStateJson(objectMapper.createObjectNode())
+                    .participantsJson(buildParticipantsJson(c1, c2, winnerId, false))
+                    .clockStateJson(defaultClockStateJson())
                     .build());
 
                 pm1.setNextMatchId(m.getId());
@@ -452,20 +452,50 @@ public class BracketService {
         }
     }
 
-    private ObjectNode buildParticipantsJson(Person c1, Person c2, UUID winnerId) {
+    private ObjectNode buildParticipantsJson(Person c1, Person c2, UUID winnerId, boolean isRound1) {
         ObjectNode node = objectMapper.createObjectNode();
+        String fallback = isRound1 ? "BYE" : "TBD";
         if (c1 != null) {
+            String fullName = c1.getFirstName() + " " + c1.getLastName();
             node.put("competitor1Id", c1.getId().toString());
-            node.put("competitor1Name", c1.getFirstName() + " " + c1.getLastName());
+            node.put("competitor1Name", fullName);
+            node.set("red", buildCornerNode(c1.getId().toString(), fullName));
+        } else {
+            node.set("red", buildCornerNode(null, fallback));
         }
         if (c2 != null) {
+            String fullName = c2.getFirstName() + " " + c2.getLastName();
             node.put("competitor2Id", c2.getId().toString());
-            node.put("competitor2Name", c2.getFirstName() + " " + c2.getLastName());
+            node.put("competitor2Name", fullName);
+            node.set("blue", buildCornerNode(c2.getId().toString(), fullName));
+        } else {
+            node.set("blue", buildCornerNode(null, fallback));
         }
         if (winnerId != null) {
             node.put("winnerId", winnerId.toString());
         }
         return node;
+    }
+
+    private ObjectNode buildCornerNode(String personId, String displayName) {
+        ObjectNode corner = objectMapper.createObjectNode();
+        if (personId != null) {
+            corner.put("personId", personId);
+        }
+        corner.put("publicDisplayName", displayName);
+        corner.put("club", "");
+        corner.put("score", 0);
+        corner.put("warnings", 0);
+        return corner;
+    }
+
+    private tools.jackson.databind.JsonNode defaultClockStateJson() {
+        return objectMapper.valueToTree(Map.of(
+            "clockStatus", "PAUSED",
+            "remainingMs", 120000,
+            "round", 1,
+            "totalRounds", 2
+        ));
     }
 
     static int[] generateSeedArray(int size) {

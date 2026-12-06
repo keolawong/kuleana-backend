@@ -153,6 +153,16 @@ public class OperatorRingController {
         if (existing.isEmpty()) {
             return comps.size() >= 2 ? generateFullBracket(orgId, div, comps) : List.of();
         }
+        boolean normalized = false;
+        for (MatchOrHeat m : existing) {
+            if (com.kahua.tournament.service.MatchParticipantsHelper.normalizeMatch(m, objectMapper)) {
+                matchOrHeatRepository.save(m);
+                normalized = true;
+            }
+        }
+        if (normalized) {
+            existing = matchOrHeatRepository.findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(div.getId());
+        }
         int round1Count = (int) existing.stream().filter(m -> m.getRoundNumber() == 1).count();
         boolean hasHigherRounds = existing.stream().anyMatch(m -> m.getRoundNumber() > 1);
         if (round1Count > 1 && !hasHigherRounds) {
