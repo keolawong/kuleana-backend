@@ -43,6 +43,12 @@ public class CompetitorEntry {
     @Column(name = "club_or_team")
     private String clubOrTeam;
 
+    @Column(length = 100)
+    private String city;
+
+    @Column(length = 64)
+    private String state;
+
     @Column(nullable = false)
     @Builder.Default
     private int seed = 0;

@@ -19,6 +19,7 @@ public class InternalTournamentExportController {
 
     private final RegistrationFormRepository formRepository;
     private final RegistrationFormVersionRepository versionRepository;
+    private final RegistrationJobRepository jobRepository;
     private final RegistrationOptionRepository optionRepository;
     private final RegistrationSubmissionRepository submissionRepository;
     private final RegistrationSubmissionSelectionRepository selectionRepository;
@@ -126,6 +127,141 @@ public class InternalTournamentExportController {
             .toList();
 
         return ResponseEntity.ok(new TournamentRosterExportDto(form.getId(), form.getOrgId(), form.getTitle(), divisions));
+    }
+
+    public record IntakeEventOptionDto(
+        UUID optionId,
+        String label,
+        String externalRefId
+    ) {}
+
+    public record IntakeEventDto(
+        UUID formId,
+        UUID orgId,
+        String formTitle,
+        UUID jobId,
+        String externalJobRef,
+        String title,
+        String description,
+        Integer minAge,
+        Integer maxAge,
+        String rankSelectionMode,
+        JsonNode ranksJson,
+        JsonNode rankCategoriesJson,
+        Integer sortOrder,
+        List<IntakeEventOptionDto> options
+    ) {}
+
+    public record OperationEventsExportDto(
+        String operationId,
+        List<IntakeEventDto> events
+    ) {}
+
+    public record FormEventsExportDto(
+        UUID formId,
+        UUID orgId,
+        String externalEventId,
+        UUID tournamentId,
+        String title,
+        List<String> ranks,
+        List<?> rankCategories,
+        List<IntakeEventDto> events
+    ) {}
+
+    @GetMapping("/operations/{operationId}/events")
+    public ResponseEntity<OperationEventsExportDto> exportOperationEvents(
+        @PathVariable String operationId,
+        @RequestParam(value = "orgId", required = false) UUID orgId,
+        @RequestHeader(value = "X-Internal-Api-Key", required = false) String apiKey,
+        @RequestHeader(value = "X-Internal-Task-Key", required = false) String taskKey
+    ) {
+        validateInternalKey(apiKey, taskKey);
+        List<RegistrationForm> forms = orgId != null
+            ? formRepository.findByOrgIdAndExternalEventIdOrderByCreatedAtUtcDesc(orgId, operationId)
+            : formRepository.findByExternalEventIdOrderByCreatedAtUtcDesc(operationId);
+
+        List<IntakeEventDto> events = new ArrayList<>();
+        for (RegistrationForm form : forms) {
+            if (Boolean.FALSE.equals(form.getIsActive())) {
+                continue;
+            }
+            events.addAll(extractEventsForForm(form));
+        }
+        return ResponseEntity.ok(new OperationEventsExportDto(operationId, events));
+    }
+
+    @GetMapping("/forms/{formId}/events")
+    public ResponseEntity<FormEventsExportDto> exportFormEvents(
+        @PathVariable UUID formId,
+        @RequestHeader(value = "X-Internal-Api-Key", required = false) String apiKey,
+        @RequestHeader(value = "X-Internal-Task-Key", required = false) String taskKey
+    ) {
+        validateInternalKey(apiKey, taskKey);
+        RegistrationForm form = formRepository.findById(formId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Form not found"));
+        List<IntakeEventDto> events = extractEventsForForm(form);
+        return ResponseEntity.ok(new FormEventsExportDto(
+            form.getId(),
+            form.getOrgId(),
+            form.getExternalEventId(),
+            form.getTournamentId(),
+            form.getTitle(),
+            form.getRanksJson() != null ? form.getRanksJson() : List.of(),
+            form.getRankCategoriesJson() != null ? form.getRankCategoriesJson() : List.of(),
+            events
+        ));
+    }
+
+    private void validateInternalKey(String apiKey, String taskKey) {
+        String provided = apiKey != null && !apiKey.isBlank() ? apiKey : taskKey;
+        if (internalApiKey == null || !internalApiKey.equals(provided)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid internal API key");
+        }
+    }
+
+    private List<IntakeEventDto> extractEventsForForm(RegistrationForm form) {
+        List<RegistrationFormVersion> versions = versionRepository.findByFormIdOrderByVersionDesc(form.getId());
+        if (versions.isEmpty()) {
+            return List.of();
+        }
+        RegistrationFormVersion latest = versions.stream()
+            .filter(v -> v.getVersion() > 0)
+            .findFirst()
+            .orElse(versions.getFirst());
+
+        List<RegistrationJob> jobs = jobRepository.findByFormVersionIdOrderBySortOrderAsc(latest.getId());
+        List<RegistrationOption> options = optionRepository.findByFormVersionIdOrderBySortOrderAsc(latest.getId());
+        Map<UUID, List<IntakeEventOptionDto>> optionsByJobId = new HashMap<>();
+        for (RegistrationOption opt : options) {
+            if (opt.getJob() != null) {
+                optionsByJobId.computeIfAbsent(opt.getJob().getId(), k -> new ArrayList<>())
+                    .add(new IntakeEventOptionDto(opt.getId(), opt.getLabel(), opt.getExternalRefId()));
+            }
+        }
+
+        List<IntakeEventDto> result = new ArrayList<>();
+        for (RegistrationJob job : jobs) {
+            String jobRef = job.getExternalJobRef() != null && !job.getExternalJobRef().isBlank()
+                ? job.getExternalJobRef()
+                : job.getId().toString();
+            result.add(new IntakeEventDto(
+                form.getId(),
+                form.getOrgId(),
+                form.getTitle(),
+                job.getId(),
+                jobRef,
+                job.getTitle(),
+                job.getDescription(),
+                job.getMinAge(),
+                job.getMaxAge(),
+                job.getRankSelectionMode(),
+                job.getRanksJson(),
+                job.getRankCategoriesJson(),
+                job.getSortOrder(),
+                optionsByJobId.getOrDefault(job.getId(), List.of())
+            ));
+        }
+        return result;
     }
 
     private String extractFullName(RegistrationSubmission sub) {

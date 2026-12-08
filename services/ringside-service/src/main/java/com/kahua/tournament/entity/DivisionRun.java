@@ -76,6 +76,20 @@ public class DivisionRun {
     @Column(name = "locked_rules_json", columnDefinition = "jsonb")
     private JsonNode lockedRulesJson;
 
+    @Column(name = "is_customized", nullable = false)
+    @Builder.Default
+    private boolean isCustomized = false;
+
+    @Column(name = "customized_at_utc")
+    private Instant customizedAtUtc;
+
+    @Column(name = "customized_by")
+    private UUID customizedBy;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "reseed_notice_json", columnDefinition = "jsonb")
+    private JsonNode reseedNoticeJson;
+
     @Column(name = "created_at_utc", nullable = false, updatable = false)
     @Builder.Default
     private Instant createdAtUtc = Instant.now();

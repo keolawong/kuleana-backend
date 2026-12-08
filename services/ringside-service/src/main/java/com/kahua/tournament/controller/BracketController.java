@@ -203,4 +203,63 @@ public class BracketController {
         List<UUID> orderedIds = rawIds.stream().map(UUID::fromString).toList();
         return ResponseEntity.ok(bracketService.reseedBracket(orgId, divisionRunId, orderedIds));
     }
+
+    @PostMapping("/brackets/{runId}/swap-slots")
+    public ResponseEntity<Map<String, Object>> swapRound1Slots(
+        @PathVariable UUID runId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody Map<String, Object> body,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID actorId = resolveActorId(auth);
+        UUID match1Id = UUID.fromString(String.valueOf(body.get("match1Id")));
+        UUID match2Id = UUID.fromString(String.valueOf(body.get("match2Id")));
+        int side1 = ((Number) body.get("side1")).intValue();
+        int side2 = ((Number) body.get("side2")).intValue();
+        return ResponseEntity.ok(bracketService.swapRound1Slots(orgId, runId, match1Id, side1, match2Id, side2, actorId));
+    }
+
+    @PostMapping("/brackets/{runId}/reassign-competitor")
+    public ResponseEntity<Map<String, Object>> reassignCompetitor(
+        @PathVariable UUID runId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody Map<String, Object> body,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID actorId = resolveActorId(auth);
+        UUID personId = UUID.fromString(String.valueOf(body.get("personId")));
+        UUID targetRunId = UUID.fromString(String.valueOf(body.get("targetDivisionRunId")));
+        return ResponseEntity.ok(bracketService.reassignCompetitor(orgId, runId, personId, targetRunId, actorId));
+    }
+
+    @GetMapping("/brackets/{runId}/audit-log")
+    public ResponseEntity<?> getAuditLog(
+        @PathVariable UUID runId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(bracketService.getAuditLog(orgId, runId));
+    }
+
+    @PostMapping("/brackets/{runId}/acknowledge-reseed")
+    public ResponseEntity<DivisionRun> acknowledgeReseed(
+        @PathVariable UUID runId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(bracketService.acknowledgeReseedNotice(orgId, runId));
+    }
+
+    private static UUID resolveActorId(Authentication auth) {
+        if (auth == null || auth.getName() == null) return null;
+        try {
+            return UUID.fromString(auth.getName());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
 }

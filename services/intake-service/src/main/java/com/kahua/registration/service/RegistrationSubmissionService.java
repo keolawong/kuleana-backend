@@ -49,6 +49,7 @@ public class RegistrationSubmissionService {
     private final RegistrationRoleService registrationRoleService;
     private final PayStructurePricingService payStructurePricingService;
     private final CloudTasksService cloudTasksService;
+    private final org.springframework.context.ApplicationEventPublisher eventPublisher;
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
@@ -648,6 +649,9 @@ public class RegistrationSubmissionService {
                 .nextAttemptAtUtc(OffsetDateTime.now(clock))
                 .build());
         cloudTasksService.enqueueOutboxTask(outbox.getId());
+        if (!cloudTasksService.isTasksEnabled()) {
+            eventPublisher.publishEvent(new OutboxEnqueuedEvent(outbox.getId()));
+        }
     }
 
     private String generateConfirmationCode() {

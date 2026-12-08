@@ -13,6 +13,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -60,6 +61,11 @@ public class AdminTournamentController {
             .status((String) body.getOrDefault("status", "PLANNING"))
             .startsAtUtc(parseInstant(body.get("startsAtUtc")))
             .endsAtUtc(parseInstant(body.get("endsAtUtc")))
+            .operationId(parseUuid(body.get("operationId")))
+            .sourceFormId(parseUuid(body.get("sourceFormId")))
+            .eventTimezone(body.get("eventTimezone") != null ? String.valueOf(body.get("eventTimezone")) : "America/Denver")
+            .ageCutoffStrategy(body.get("ageCutoffStrategy") != null ? String.valueOf(body.get("ageCutoffStrategy")) : "EVENT_START_DATE")
+            .ageCutoffDate(parseLocalDate(body.get("ageCutoffDate")))
             .settingsJson(objectMapper.createObjectNode())
             .build());
         return ResponseEntity.ok(saved);
@@ -84,8 +90,29 @@ public class AdminTournamentController {
         }
         if (body.containsKey("startsAtUtc")) tournament.setStartsAtUtc(parseInstant(body.get("startsAtUtc")));
         if (body.containsKey("endsAtUtc")) tournament.setEndsAtUtc(parseInstant(body.get("endsAtUtc")));
+        if (body.containsKey("operationId")) tournament.setOperationId(parseUuid(body.get("operationId")));
+        if (body.containsKey("sourceFormId")) tournament.setSourceFormId(parseUuid(body.get("sourceFormId")));
+        if (body.containsKey("eventTimezone") && body.get("eventTimezone") != null) {
+            tournament.setEventTimezone(String.valueOf(body.get("eventTimezone")));
+        }
+        if (body.containsKey("ageCutoffStrategy") && body.get("ageCutoffStrategy") != null) {
+            tournament.setAgeCutoffStrategy(String.valueOf(body.get("ageCutoffStrategy")));
+        }
+        if (body.containsKey("ageCutoffDate")) tournament.setAgeCutoffDate(parseLocalDate(body.get("ageCutoffDate")));
         tournament.setUpdatedAtUtc(Instant.now());
         return ResponseEntity.ok(tournamentRepository.save(tournament));
+    }
+
+    private static UUID parseUuid(Object value) {
+        if (value == null) return null;
+        String s = String.valueOf(value).trim();
+        return s.isEmpty() ? null : UUID.fromString(s);
+    }
+
+    private static LocalDate parseLocalDate(Object value) {
+        if (value == null) return null;
+        String s = String.valueOf(value).trim();
+        return s.isEmpty() ? null : LocalDate.parse(s.length() > 10 ? s.substring(0, 10) : s);
     }
 
     private static Instant parseInstant(Object value) {

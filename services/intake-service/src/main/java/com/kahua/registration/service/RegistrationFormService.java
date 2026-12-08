@@ -94,6 +94,7 @@ public class RegistrationFormService {
                     .detailsHtml(form.getDetailsHtml())
                     .formMode(form.getFormMode())
                     .externalEventId(form.getExternalEventId())
+                    .tournamentId(form.getTournamentId())
                     .eventTimezone(form.getEventTimezone())
                     .goLiveAtUtc(form.getGoLiveAtUtc())
                     .isActive(form.getIsActive())
@@ -142,6 +143,7 @@ public class RegistrationFormService {
                     .detailsHtml(form.getDetailsHtml())
                     .formMode(form.getFormMode())
                     .externalEventId(form.getExternalEventId())
+                    .tournamentId(form.getTournamentId())
                     .eventTimezone(form.getEventTimezone())
                     .goLiveAtUtc(form.getGoLiveAtUtc())
                     .isActive(form.getIsActive())
@@ -235,6 +237,7 @@ public class RegistrationFormService {
                 .detailsHtml(form.getDetailsHtml())
                 .formMode(form.getFormMode())
                 .externalEventId(form.getExternalEventId())
+                .tournamentId(form.getTournamentId())
                 .eventTimezone(form.getEventTimezone())
                 .goLiveAtUtc(form.getGoLiveAtUtc())
                 .isActive(form.getIsActive())
@@ -278,6 +281,9 @@ public class RegistrationFormService {
             form.setFormMode(req.getFormMode());
         }
         form.setExternalEventId(req.getExternalEventId().trim());
+        if (req.getTournamentId() != null) {
+            form.setTournamentId(req.getTournamentId());
+        }
         if (req.getEventTimezone() != null && !req.getEventTimezone().isBlank()) {
             form.setEventTimezone(req.getEventTimezone().trim());
         }
@@ -302,6 +308,7 @@ public class RegistrationFormService {
                 .detailsHtml(HtmlSanitizer.sanitize(req.getDetailsHtml()))
                 .formMode(req.getFormMode())
                 .externalEventId(req.getExternalEventId().trim())
+                .tournamentId(req.getTournamentId())
                 .eventTimezone(req.getEventTimezone() != null && !req.getEventTimezone().isBlank() ? req.getEventTimezone() : "America/Denver")
                 .goLiveAtUtc(req.getGoLiveAtUtc())
                 .isActive(req.getIsActive() != null ? req.getIsActive() : true)
@@ -392,6 +399,9 @@ public class RegistrationFormService {
         if (req.getExternalEventId() != null && !req.getExternalEventId().isBlank()) {
             form.setExternalEventId(req.getExternalEventId().trim());
         }
+        if (req.getTournamentId() != null) {
+            form.setTournamentId(req.getTournamentId());
+        }
         if (req.getEventTimezone() != null && !req.getEventTimezone().isBlank()) {
             form.setEventTimezone(req.getEventTimezone().trim());
         }
@@ -404,6 +414,10 @@ public class RegistrationFormService {
         if (form.getFormMode() == FormMode.COMPETITION_CATEGORIES) {
             boolean hasRanksInput = req.getRanks() != null;
             boolean hasCategoriesInput = req.getRankCategories() != null;
+            if (hasCategoriesInput && !hasRanksInput && req.getRankCategories().isEmpty()) {
+                throw new IllegalArgumentException(
+                        "Tournament must include at least one rank category with at least one rank.");
+            }
             if (hasRanksInput || hasCategoriesInput) {
                 List<String> rawRanks = hasRanksInput ? req.getRanks() : form.getRanksJson();
                 List<RankCategoryDto> rawCategories = hasCategoriesInput ? req.getRankCategories() : form.getRankCategoriesJson();
@@ -415,6 +429,8 @@ public class RegistrationFormService {
                 } else if (form.getRankCategoriesJson() != null && !form.getRankCategoriesJson().isEmpty()) {
                     form.setRankCategoriesJson(
                             validateAndNormalizeTournamentRankCategories(form.getRankCategoriesJson(), normalizedRanks));
+                } else {
+                    form.setRankCategoriesJson(List.of());
                 }
             } else if (Boolean.TRUE.equals(req.getPublish())) {
                 List<String> normalizedRanks = validateAndNormalizeTournamentRanks(
@@ -600,6 +616,8 @@ public class RegistrationFormService {
         TournamentRankLadder tournamentLadder = isTournamentMode
                 ? buildTournamentRankLadder(version.getForm().getRanksJson(), version.getForm().getRankCategoriesJson())
                 : null;
+        boolean enforceTournamentRanks = isTournamentMode && tournamentLadder != null
+                && (!tournamentLadder.orderedRanks().isEmpty() || !tournamentLadder.orderedCategories().isEmpty());
         Map<UUID, RegistrationJob> jobByInputId = new HashMap<>();
         List<RegistrationOption> optionsToSave = new ArrayList<>();
 
@@ -614,7 +632,7 @@ public class RegistrationFormService {
                 List<RankCategoryDto> normalizedCategories;
                 List<String> normalizedRanks;
                 List<String> normalizedRankClasses;
-                if (isTournamentMode) {
+                if (enforceTournamentRanks) {
                     String rawMode = jobDto.getRankSelectionMode();
                     rankSelectionMode = (rawMode == null || rawMode.isBlank())
                             ? "CATEGORIES"
@@ -768,6 +786,14 @@ public class RegistrationFormService {
                     }
                 }
                 RegistrationSubOperation jobSubOp = resolveSubOpForVersion(jobDto.getSubOperationId(), subOpOverrides);
+                String resolvedJobRef = jobDto.getExternalJobRef() != null && !jobDto.getExternalJobRef().isBlank()
+                        ? jobDto.getExternalJobRef().trim()
+                        : (jobDto.getId() != null
+                                ? jobRepository.findById(jobDto.getId())
+                                        .map(RegistrationJob::getExternalJobRef)
+                                        .filter(ref -> ref != null && !ref.isBlank())
+                                        .orElseGet(() -> UUID.randomUUID().toString())
+                                : UUID.randomUUID().toString());
                 RegistrationJob savedJob = jobRepository.save(RegistrationJob.builder()
                         .formVersion(version)
                         .subOperation(jobSubOp)
@@ -776,7 +802,7 @@ public class RegistrationFormService {
                         .location(jobDto.getLocation())
                         .requirements(jobDto.getRequirements())
                         .sortOrder(jobDto.getSortOrder() != null ? jobDto.getSortOrder() : i)
-                        .externalJobRef(jobDto.getExternalJobRef())
+                        .externalJobRef(resolvedJobRef)
                         .minAge(jobDto.getMinAge())
                         .maxAge(jobDto.getMaxAge())
                         .rankSelectionMode(rankSelectionMode)
@@ -790,7 +816,7 @@ public class RegistrationFormService {
                 if (jobDto.getShifts() != null && !jobDto.getShifts().isEmpty()) {
                     for (int j = 0; j < jobDto.getShifts().size(); j++) {
                         AdminOptionCreateRequestDto childDto = jobDto.getShifts().get(j);
-                        if (isTournamentMode) {
+                        if (enforceTournamentRanks) {
                             validateDivisionAgainstEvent(
                                     jobDto.getTitle(),
                                     rankSelectionMode,
@@ -1244,7 +1270,7 @@ public class RegistrationFormService {
             }
         }
         if (byLower.isEmpty()) {
-            throw new IllegalArgumentException("Tournament must include at least one rank.");
+            return List.of();
         }
         return List.copyOf(byLower.values());
     }
@@ -1253,6 +1279,9 @@ public class RegistrationFormService {
             List<RankCategoryDto> raw,
             List<String> tournamentRanks) {
         if (raw == null || raw.isEmpty()) {
+            if (tournamentRanks == null || tournamentRanks.isEmpty()) {
+                return List.of();
+            }
             throw new IllegalArgumentException(
                     "Tournament must include at least one rank category with at least one rank.");
         }
@@ -1758,6 +1787,7 @@ public class RegistrationFormService {
                 .detailsHtml(form.getDetailsHtml())
                 .formMode(form.getFormMode())
                 .externalEventId(form.getExternalEventId())
+                .tournamentId(form.getTournamentId())
                 .eventTimezone(form.getEventTimezone())
                 .goLiveAtUtc(form.getGoLiveAtUtc())
                 .isActive(form.getIsActive())

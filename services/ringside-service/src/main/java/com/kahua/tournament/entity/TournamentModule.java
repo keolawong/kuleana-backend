@@ -2,6 +2,10 @@ package com.kahua.tournament.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -30,6 +34,17 @@ public class TournamentModule {
 
     @Column(name = "collection_item_id")
     private UUID collectionItemId;
+
+    @Column(name = "source_form_id")
+    private UUID sourceFormId;
+
+    @Column(name = "source_intake_job_id", length = 255)
+    private String sourceIntakeJobId;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "intake_rank_config_json", columnDefinition = "jsonb", nullable = false)
+    @Builder.Default
+    private JsonNode intakeRankConfigJson = JsonNodeFactory.instance.objectNode();
 
     @Column(nullable = false)
     private String name;

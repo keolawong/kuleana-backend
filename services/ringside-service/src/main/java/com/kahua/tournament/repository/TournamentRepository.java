@@ -11,4 +11,6 @@ import java.util.UUID;
 public interface TournamentRepository extends JpaRepository<Tournament, UUID> {
     List<Tournament> findByOrgIdOrderByCreatedAtUtcDesc(UUID orgId);
     Optional<Tournament> findByIdAndOrgId(UUID id, UUID orgId);
+    List<Tournament> findByOrgIdAndOperationId(UUID orgId, UUID operationId);
+    List<Tournament> findByOrgIdAndSourceFormId(UUID orgId, UUID sourceFormId);
 }

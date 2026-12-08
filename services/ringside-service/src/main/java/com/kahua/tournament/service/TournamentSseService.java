@@ -56,6 +56,20 @@ public class TournamentSseService {
         }
     }
 
+    public void broadcastBracketEvent(UUID tournamentId, String eventName, Map<String, Object> data) {
+        List<SseEmitter> list = emittersByTournament.get(tournamentId);
+        if (list == null || list.isEmpty()) {
+            return;
+        }
+        for (SseEmitter emitter : list) {
+            try {
+                emitter.send(SseEmitter.event().name(eventName).data(data));
+            } catch (IOException e) {
+                emitter.complete();
+            }
+        }
+    }
+
     private void sendEvent(SseEmitter emitter, ScoreEvent event) {
         try {
             emitter.send(SseEmitter.event()

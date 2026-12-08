@@ -40,6 +40,9 @@ public class School {
     @Column(length = 100)
     private String city;
 
+    @Column(length = 64)
+    private String state;
+
     @Column(name = "state_item_id")
     private UUID stateItemId;
 

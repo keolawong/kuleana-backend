@@ -272,7 +272,7 @@ public class PublicTournamentController {
             m.getPositionInRound(),
             m.getNextMatchId(),
             m.getStatus(),
-            m.getParticipantsJson(),
+            com.kahua.tournament.service.MatchParticipantsHelper.sanitizeForPublic(m.getParticipantsJson(), objectMapper),
             m.getClockStateJson()
         );
     }

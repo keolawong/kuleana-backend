@@ -2,6 +2,10 @@ package com.kahua.tournament.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -26,11 +30,16 @@ public class Division {
     @Column(name = "module_id", nullable = false)
     private UUID moduleId;
 
-    @Column(name = "rank_group_id", nullable = false)
+    @Column(name = "rank_group_id")
     private UUID rankGroupId;
 
-    @Column(name = "gender_item_id", nullable = false)
+    @Column(name = "gender_item_id")
     private UUID genderItemId;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "criteria_json", columnDefinition = "jsonb", nullable = false)
+    @Builder.Default
+    private JsonNode criteriaJson = JsonNodeFactory.instance.objectNode();
 
     @Column(nullable = false)
     private String name;

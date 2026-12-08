@@ -6,6 +6,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.hibernate.autoconfigure.HibernatePropertiesCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.web.client.RestClient;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -33,5 +34,11 @@ public class ApplicationConfig {
                 return objectMapper.writeValueAsString(value);
             }
         });
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(RestClient.Builder.class)
+    public RestClient.Builder restClientBuilder() {
+        return RestClient.builder();
     }
 }

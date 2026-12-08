@@ -2,6 +2,10 @@ package com.kahua.tournament.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -52,6 +56,17 @@ public class Person {
 
     @Column(name = "membership_id")
     private String membershipId;
+
+    @Column(length = 100)
+    private String city;
+
+    @Column(length = 64)
+    private String state;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "custom_attributes_json", columnDefinition = "jsonb", nullable = false)
+    @Builder.Default
+    private JsonNode customAttributesJson = JsonNodeFactory.instance.objectNode();
 
     @Column(name = "is_active", nullable = false)
     @Builder.Default

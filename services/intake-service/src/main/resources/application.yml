@@ -76,3 +76,5 @@ security:
 kahua:
   assets:
     base-url: ${ASSETS_BASE_URL:http://localhost:8081}
+  ringside:
+    base-url: ${RINGSIDE_BASE_URL:http://localhost:8085}

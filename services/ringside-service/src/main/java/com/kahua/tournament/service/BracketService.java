@@ -3,9 +3,13 @@ package com.kahua.tournament.service;
 import com.kahua.tournament.entity.*;
 import com.kahua.tournament.repository.*;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -14,8 +18,8 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * Port of Ringside BracketService adapted to Kuleana's org-scoped DivisionRun,
- * CompetitorEntry, and MatchOrHeat entities.
+ * Unified bracket generation, O(N log N) School->City->State->Random seeding,
+ * Round-1 slot swapping, competitor reassignment, and live auto-reseeding with audit snapshots.
  */
 @Service
 @RequiredArgsConstructor
@@ -29,6 +33,9 @@ public class BracketService {
     private final PersonRepository personRepository;
     private final SchoolRepository schoolRepository;
     private final DivisionService divisionService;
+    private final BracketSeedingEngine bracketSeedingEngine;
+    private final BracketAuditLogRepository bracketAuditLogRepository;
+    private final TournamentSseService sseService;
     private final ObjectMapper objectMapper;
 
     @Transactional
@@ -75,7 +82,6 @@ public class BracketService {
             return null;
         }
 
-        List<Person> seeded = seedCompetitorsBySchool(orgId, competitors);
         String name = division.getDisplayName() != null ? division.getDisplayName() : division.getName();
         DivisionRun bracket = divisionRunRepository.save(DivisionRun.builder()
             .orgId(orgId)
@@ -90,7 +96,7 @@ public class BracketService {
             .isActive(true)
             .build());
 
-        populateBracketEntriesAndMatches(orgId, bracket, seeded);
+        seedAndPopulateBracket(orgId, bracket, competitors);
         return bracket;
     }
 
@@ -127,12 +133,10 @@ public class BracketService {
             throw new IllegalArgumentException("No matching competitors found in selected divisions");
         }
 
-        // Combined division safety: enforce lowest division's PSS/Hogu and combined name
         String combinedName = divisions.stream()
             .map(d -> d.getDisplayName() != null ? d.getDisplayName() : d.getName())
             .collect(Collectors.joining(" + "));
 
-        List<Person> seeded = seedCompetitorsBySchool(orgId, new ArrayList<>(uniqueCompetitors.values()));
         DivisionRun bracket = divisionRunRepository.save(DivisionRun.builder()
             .orgId(orgId)
             .tournamentId(primaryModule.getTournamentId())
@@ -146,7 +150,7 @@ public class BracketService {
             .isActive(true)
             .build());
 
-        populateBracketEntriesAndMatches(orgId, bracket, seeded);
+        seedAndPopulateBracket(orgId, bracket, new ArrayList<>(uniqueCompetitors.values()));
         return bracket;
     }
 
@@ -197,7 +201,7 @@ public class BracketService {
             .isActive(true)
             .build());
 
-        populateBracketEntriesAndMatches(orgId, bracket, ordered);
+        populateBracketEntriesAndMatches(orgId, bracket, ordered, buildOrderedRound1Slots(ordered));
         return bracket;
     }
 
@@ -263,7 +267,7 @@ public class BracketService {
                 .isExhibition(original.isExhibition())
                 .isActive(true)
                 .build());
-            populateBracketEntriesAndMatches(orgId, poolRun, pools.get(i));
+            seedAndPopulateBracket(orgId, poolRun, pools.get(i));
             createdPools.add(poolRun);
         }
         return createdPools;
@@ -284,9 +288,383 @@ public class BracketService {
         matchOrHeatRepository.deleteByDivisionRunIdAndOrgId(divisionRunId, orgId);
         competitorEntryRepository.deleteByDivisionRunIdAndOrgId(divisionRunId, orgId);
 
-        populateBracketEntriesAndMatches(orgId, bracket, ordered);
+        populateBracketEntriesAndMatches(orgId, bracket, ordered, buildOrderedRound1Slots(ordered));
         bracket.setUpdatedAtUtc(Instant.now());
         return divisionRunRepository.save(bracket);
+    }
+
+    @Transactional
+    public List<MatchOrHeat> ensureMatchesForDivisionRun(UUID orgId, UUID divisionRunId) {
+        DivisionRun bracket = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
+            .orElseThrow(() -> new IllegalArgumentException("Bracket not found"));
+        List<MatchOrHeat> existing = matchOrHeatRepository.findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(divisionRunId);
+        if (existing.isEmpty()) {
+            List<CompetitorEntry> entries = competitorEntryRepository.findByDivisionRunIdOrderBySeedAsc(divisionRunId);
+            if (entries.size() < 2) {
+                return List.of();
+            }
+            List<UUID> personIds = entries.stream().map(CompetitorEntry::getPersonId).filter(Objects::nonNull).toList();
+            Map<UUID, Person> personMap = personRepository.findByIdInAndOrgId(personIds, orgId).stream()
+                .collect(Collectors.toMap(Person::getId, Function.identity()));
+            List<Person> ordered = personIds.stream().map(personMap::get).filter(Objects::nonNull).toList();
+            if (ordered.size() < 2) {
+                return List.of();
+            }
+            matchOrHeatRepository.deleteByDivisionRunIdAndOrgId(divisionRunId, orgId);
+            competitorEntryRepository.deleteByDivisionRunIdAndOrgId(divisionRunId, orgId);
+            seedAndPopulateBracket(orgId, bracket, ordered);
+            return matchOrHeatRepository.findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(divisionRunId);
+        }
+
+        boolean normalized = false;
+        for (MatchOrHeat m : existing) {
+            if (MatchParticipantsHelper.normalizeMatch(m, objectMapper)) {
+                matchOrHeatRepository.save(m);
+                normalized = true;
+            }
+        }
+        return normalized
+            ? matchOrHeatRepository.findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(divisionRunId)
+            : existing;
+    }
+
+    @Transactional
+    public Map<String, Object> swapRound1Slots(
+        UUID orgId,
+        UUID divisionRunId,
+        UUID match1Id,
+        int side1,
+        UUID match2Id,
+        int side2,
+        UUID actorUserId
+    ) {
+        DivisionRun bracket = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Bracket not found"));
+        if (!"QUEUED".equalsIgnoreCase(bracket.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "Cannot swap bracket slots once bracket status is " + bracket.getStatus());
+        }
+        if ((side1 != 1 && side1 != 2) || (side2 != 1 && side2 != 2)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Side must be 1 or 2");
+        }
+
+        MatchOrHeat m1 = matchOrHeatRepository.findByIdAndOrgId(match1Id, orgId)
+            .filter(m -> m.getDivisionRunId().equals(divisionRunId) && m.getRoundNumber() == 1)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Match 1 must be a Round-1 match in this bracket"));
+        MatchOrHeat m2 = matchOrHeatRepository.findByIdAndOrgId(match2Id, orgId)
+            .filter(m -> m.getDivisionRunId().equals(divisionRunId) && m.getRoundNumber() == 1)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Match 2 must be a Round-1 match in this bracket"));
+
+        UUID p1 = side1 == 1 ? m1.getCompetitor1PersonId() : m1.getCompetitor2PersonId();
+        UUID p2 = side2 == 1 ? m2.getCompetitor1PersonId() : m2.getCompetitor2PersonId();
+
+        // Check resulting pairings so we never create a BYE vs BYE match
+        UUID m1NewC1 = side1 == 1 ? (m1.getId().equals(m2.getId()) && side2 == 1 ? p1 : p2) : m1.getCompetitor1PersonId();
+        UUID m1NewC2 = side1 == 2 ? (m1.getId().equals(m2.getId()) && side2 == 2 ? p1 : p2) : m1.getCompetitor2PersonId();
+        if (m1.getId().equals(m2.getId())) {
+            m1NewC1 = side1 == 1 ? p2 : (side2 == 1 ? p1 : m1.getCompetitor1PersonId());
+            m1NewC2 = side1 == 2 ? p2 : (side2 == 2 ? p1 : m1.getCompetitor2PersonId());
+        }
+        if (m1NewC1 == null && m1NewC2 == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Swap would create an invalid BYE vs BYE match");
+        }
+        if (!m1.getId().equals(m2.getId())) {
+            UUID m2NewC1 = side2 == 1 ? p1 : m2.getCompetitor1PersonId();
+            UUID m2NewC2 = side2 == 2 ? p1 : m2.getCompetitor2PersonId();
+            if (m2NewC1 == null && m2NewC2 == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Swap would create an invalid BYE vs BYE match");
+            }
+        }
+
+        JsonNode beforeSnapshot = captureBracketSnapshot(divisionRunId);
+        boolean wasCustomized = bracket.isCustomized();
+
+        Set<UUID> pids = new HashSet<>();
+        if (m1NewC1 != null) pids.add(m1NewC1);
+        if (m1NewC2 != null) pids.add(m1NewC2);
+        if (!m1.getId().equals(m2.getId())) {
+            if (side2 == 1 && p1 != null) pids.add(p1);
+            if (side2 == 2 && p1 != null) pids.add(p1);
+            if (m2.getCompetitor1PersonId() != null) pids.add(m2.getCompetitor1PersonId());
+            if (m2.getCompetitor2PersonId() != null) pids.add(m2.getCompetitor2PersonId());
+        }
+        Map<UUID, Person> personMap = pids.isEmpty()
+            ? Map.of()
+            : personRepository.findByIdInAndOrgId(new ArrayList<>(pids), orgId).stream()
+                .collect(Collectors.toMap(Person::getId, Function.identity()));
+
+        applyRound1Participants(orgId, m1, m1NewC1, m1NewC2, personMap);
+        if (!m1.getId().equals(m2.getId())) {
+            UUID m2NewC1 = side2 == 1 ? p1 : m2.getCompetitor1PersonId();
+            UUID m2NewC2 = side2 == 2 ? p1 : m2.getCompetitor2PersonId();
+            applyRound1Participants(orgId, m2, m2NewC1, m2NewC2, personMap);
+        }
+
+        bracket.setCustomized(true);
+        bracket.setCustomizedAtUtc(Instant.now());
+        bracket.setCustomizedBy(actorUserId);
+        bracket.setUpdatedAtUtc(Instant.now());
+        divisionRunRepository.save(bracket);
+
+        JsonNode afterSnapshot = captureBracketSnapshot(divisionRunId);
+        bracketAuditLogRepository.save(BracketAuditLog.builder()
+            .orgId(orgId)
+            .tournamentId(bracket.getTournamentId())
+            .divisionRunId(divisionRunId)
+            .actionType("MANUAL_SLOT_SWAP")
+            .actorUserId(actorUserId)
+            .wasCustomized(wasCustomized)
+            .beforeSnapshotJson(beforeSnapshot)
+            .afterSnapshotJson(afterSnapshot)
+            .reason("Admin swapped Round-1 slots")
+            .build());
+
+        List<MatchOrHeat> updatedMatches = matchOrHeatRepository
+            .findByDivisionRunIdOrderByMatchOrderAscRoundNumberAscPositionInRoundAsc(divisionRunId);
+        return Map.of("bracket", bracket, "matches", updatedMatches);
+    }
+
+    @Transactional
+    public Map<String, Object> reassignCompetitor(
+        UUID orgId,
+        UUID fromDivisionRunId,
+        UUID personId,
+        UUID toDivisionRunId,
+        UUID actorUserId
+    ) {
+        DivisionRun fromRun = divisionRunRepository.findByIdAndOrgId(fromDivisionRunId, orgId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Source bracket not found"));
+        DivisionRun toRun = divisionRunRepository.findByIdAndOrgId(toDivisionRunId, orgId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Target bracket not found"));
+
+        if (!"QUEUED".equalsIgnoreCase(fromRun.getStatus()) || !"QUEUED".equalsIgnoreCase(toRun.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Both source and target brackets must be QUEUED to reassign");
+        }
+
+        Person person = personRepository.findByIdAndOrgId(personId, orgId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Competitor person not found"));
+
+        JsonNode fromBefore = captureBracketSnapshot(fromDivisionRunId);
+        List<UUID> fromPersonIds = competitorEntryRepository.findByDivisionRunIdOrderBySeedAsc(fromDivisionRunId).stream()
+            .map(CompetitorEntry::getPersonId)
+            .filter(Objects::nonNull)
+            .filter(id -> !id.equals(personId))
+            .toList();
+
+        matchOrHeatRepository.deleteByDivisionRunIdAndOrgId(fromDivisionRunId, orgId);
+        competitorEntryRepository.deleteByDivisionRunIdAndOrgId(fromDivisionRunId, orgId);
+        if (!fromPersonIds.isEmpty()) {
+            Map<UUID, Person> map = personRepository.findByIdInAndOrgId(fromPersonIds, orgId).stream()
+                .collect(Collectors.toMap(Person::getId, Function.identity()));
+            List<Person> remaining = fromPersonIds.stream().map(map::get).filter(Objects::nonNull).toList();
+            seedAndPopulateBracket(orgId, fromRun, remaining);
+        }
+        bracketAuditLogRepository.save(BracketAuditLog.builder()
+            .orgId(orgId)
+            .tournamentId(fromRun.getTournamentId())
+            .divisionRunId(fromDivisionRunId)
+            .actionType("COMPETITOR_REASSIGNED_OUT")
+            .actorUserId(actorUserId)
+            .wasCustomized(fromRun.isCustomized())
+            .beforeSnapshotJson(fromBefore)
+            .afterSnapshotJson(captureBracketSnapshot(fromDivisionRunId))
+            .reason("Reassigned competitor " + person.getFirstName() + " " + person.getLastName())
+            .build());
+
+        JsonNode toBefore = captureBracketSnapshot(toDivisionRunId);
+        List<UUID> toPersonIds = new ArrayList<>(competitorEntryRepository.findByDivisionRunIdOrderBySeedAsc(toDivisionRunId).stream()
+            .map(CompetitorEntry::getPersonId)
+            .filter(Objects::nonNull)
+            .toList());
+        if (!toPersonIds.contains(personId)) {
+            toPersonIds.add(personId);
+        }
+        matchOrHeatRepository.deleteByDivisionRunIdAndOrgId(toDivisionRunId, orgId);
+        competitorEntryRepository.deleteByDivisionRunIdAndOrgId(toDivisionRunId, orgId);
+        Map<UUID, Person> toMap = personRepository.findByIdInAndOrgId(toPersonIds, orgId).stream()
+            .collect(Collectors.toMap(Person::getId, Function.identity()));
+        List<Person> targetPersons = toPersonIds.stream().map(toMap::get).filter(Objects::nonNull).toList();
+        seedAndPopulateBracket(orgId, toRun, targetPersons);
+
+        bracketAuditLogRepository.save(BracketAuditLog.builder()
+            .orgId(orgId)
+            .tournamentId(toRun.getTournamentId())
+            .divisionRunId(toDivisionRunId)
+            .actionType("COMPETITOR_REASSIGNED_IN")
+            .actorUserId(actorUserId)
+            .wasCustomized(toRun.isCustomized())
+            .beforeSnapshotJson(toBefore)
+            .afterSnapshotJson(captureBracketSnapshot(toDivisionRunId))
+            .reason("Reassigned competitor " + person.getFirstName() + " " + person.getLastName())
+            .build());
+
+        return Map.of("fromBracket", fromRun, "toBracket", toRun);
+    }
+
+    /**
+     * Requirement 8: When a new entrant registers or cancels on a pre-start (QUEUED) bracket,
+     * automatically re-seed all entrants via BracketSeedingEngine EVEN IF isCustomized == true,
+     * snapshotting prior manual seeds into bracket_audit_log and setting reseed_notice_json + SSE.
+     */
+    @Transactional
+    public DivisionRun autoReseedForLiveRegistration(
+        UUID orgId,
+        UUID divisionRunId,
+        UUID sourceSubmissionId,
+        String reason
+    ) {
+        DivisionRun bracket = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Bracket not found"));
+        if (!"QUEUED".equalsIgnoreCase(bracket.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "Live bracket freeze: cannot auto-reseed bracket in status " + bracket.getStatus());
+        }
+
+        JsonNode beforeSnapshot = captureBracketSnapshot(divisionRunId);
+        boolean wasCustomized = bracket.isCustomized();
+
+        List<UUID> personIds = competitorEntryRepository.findByDivisionRunIdOrderBySeedAsc(divisionRunId).stream()
+            .map(CompetitorEntry::getPersonId)
+            .filter(Objects::nonNull)
+            .distinct()
+            .toList();
+
+        matchOrHeatRepository.deleteByDivisionRunIdAndOrgId(divisionRunId, orgId);
+        competitorEntryRepository.deleteByDivisionRunIdAndOrgId(divisionRunId, orgId);
+
+        if (!personIds.isEmpty()) {
+            Map<UUID, Person> personMap = personRepository.findByIdInAndOrgId(personIds, orgId).stream()
+                .collect(Collectors.toMap(Person::getId, Function.identity()));
+            List<Person> competitors = personIds.stream().map(personMap::get).filter(Objects::nonNull).toList();
+            seedAndPopulateBracket(orgId, bracket, competitors);
+        }
+
+        Instant now = Instant.now();
+        bracket.setCustomized(false);
+        bracket.setCustomizedAtUtc(null);
+        bracket.setCustomizedBy(null);
+        bracket.setReseedNoticeJson(objectMapper.valueToTree(Map.of(
+            "previousCustomized", wasCustomized,
+            "reason", reason != null ? reason : "Live registration update",
+            "sourceSubmissionId", sourceSubmissionId != null ? sourceSubmissionId.toString() : "",
+            "competitorCount", personIds.size(),
+            "reseededAtUtc", now.toString()
+        )));
+        bracket.setUpdatedAtUtc(now);
+        DivisionRun saved = divisionRunRepository.save(bracket);
+
+        JsonNode afterSnapshot = captureBracketSnapshot(divisionRunId);
+        bracketAuditLogRepository.save(BracketAuditLog.builder()
+            .orgId(orgId)
+            .tournamentId(bracket.getTournamentId())
+            .divisionRunId(divisionRunId)
+            .actionType("AUTO_RESEED")
+            .sourceSubmissionId(sourceSubmissionId)
+            .wasCustomized(wasCustomized)
+            .beforeSnapshotJson(beforeSnapshot)
+            .afterSnapshotJson(afterSnapshot)
+            .reason(reason)
+            .build());
+
+        sseService.broadcastBracketEvent(bracket.getTournamentId(), "BRACKET_RESEEDED", Map.of(
+            "divisionRunId", divisionRunId.toString(),
+            "previousCustomized", wasCustomized,
+            "competitorCount", personIds.size(),
+            "reason", reason != null ? reason : "Live registration update"
+        ));
+
+        return saved;
+    }
+
+    @Transactional
+    public DivisionRun acknowledgeReseedNotice(UUID orgId, UUID divisionRunId) {
+        DivisionRun bracket = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Bracket not found"));
+        bracket.setReseedNoticeJson(null);
+        bracket.setUpdatedAtUtc(Instant.now());
+        return divisionRunRepository.save(bracket);
+    }
+
+    @Transactional(readOnly = true)
+    public List<BracketAuditLog> getAuditLog(UUID orgId, UUID divisionRunId) {
+        divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Bracket not found"));
+        return bracketAuditLogRepository.findByDivisionRunIdOrderByCreatedAtUtcDesc(divisionRunId);
+    }
+
+    private void applyRound1Participants(
+        UUID orgId,
+        MatchOrHeat match,
+        UUID c1Id,
+        UUID c2Id,
+        Map<UUID, Person> personMap
+    ) {
+        Person c1 = c1Id != null ? personMap.get(c1Id) : null;
+        Person c2 = c2Id != null ? personMap.get(c2Id) : null;
+        boolean isBye = (c1 == null || c2 == null);
+        UUID winnerId = isBye ? (c1 != null ? c1.getId() : (c2 != null ? c2.getId() : null)) : null;
+
+        match.setCompetitor1PersonId(c1Id);
+        match.setCompetitor2PersonId(c2Id);
+        match.setWinnerPersonId(winnerId);
+        match.setStatus(isBye ? "BYE" : "PENDING");
+        match.setParticipantsJson(buildParticipantsJson(c1, c2, winnerId, true));
+        match.setUpdatedAtUtc(Instant.now());
+        matchOrHeatRepository.save(match);
+
+        if (match.getNextMatchId() != null) {
+            matchOrHeatRepository.findByIdAndOrgId(match.getNextMatchId(), orgId).ifPresent(next -> {
+                boolean isLeftParent = Objects.equals(next.getParentMatch1Id(), match.getId());
+                UUID propagatedId = isBye ? winnerId : null;
+                Person propagatedPerson = propagatedId != null ? personMap.get(propagatedId) : null;
+                if (isLeftParent) {
+                    next.setCompetitor1PersonId(propagatedId);
+                } else {
+                    next.setCompetitor2PersonId(propagatedId);
+                }
+                Person nextC1 = next.getCompetitor1PersonId() != null
+                    ? personMap.getOrDefault(next.getCompetitor1PersonId(),
+                        personRepository.findByIdAndOrgId(next.getCompetitor1PersonId(), orgId).orElse(null))
+                    : null;
+                Person nextC2 = next.getCompetitor2PersonId() != null
+                    ? personMap.getOrDefault(next.getCompetitor2PersonId(),
+                        personRepository.findByIdAndOrgId(next.getCompetitor2PersonId(), orgId).orElse(null))
+                    : null;
+                if (propagatedPerson != null && isLeftParent) nextC1 = propagatedPerson;
+                if (propagatedPerson != null && !isLeftParent) nextC2 = propagatedPerson;
+                next.setParticipantsJson(buildParticipantsJson(nextC1, nextC2, next.getWinnerPersonId(), false));
+                next.setUpdatedAtUtc(Instant.now());
+                matchOrHeatRepository.save(next);
+            });
+        }
+    }
+
+    private JsonNode captureBracketSnapshot(UUID divisionRunId) {
+        ObjectNode snap = objectMapper.createObjectNode();
+        ArrayNode entriesArr = objectMapper.createArrayNode();
+        for (CompetitorEntry ce : competitorEntryRepository.findByDivisionRunIdOrderBySeedAsc(divisionRunId)) {
+            ObjectNode item = objectMapper.createObjectNode();
+            item.put("seed", ce.getSeed());
+            if (ce.getPersonId() != null) item.put("personId", ce.getPersonId().toString());
+            item.put("displayName", ce.getDisplayName());
+            entriesArr.add(item);
+        }
+        snap.set("competitors", entriesArr);
+
+        ArrayNode r1Arr = objectMapper.createArrayNode();
+        for (MatchOrHeat m : matchOrHeatRepository.findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(divisionRunId)) {
+            if (m.getRoundNumber() == 1) {
+                ObjectNode mNode = objectMapper.createObjectNode();
+                mNode.put("matchId", m.getId().toString());
+                mNode.put("position", m.getPositionInRound());
+                if (m.getCompetitor1PersonId() != null) mNode.put("c1", m.getCompetitor1PersonId().toString());
+                if (m.getCompetitor2PersonId() != null) mNode.put("c2", m.getCompetitor2PersonId().toString());
+                mNode.put("status", m.getStatus());
+                r1Arr.add(mNode);
+            }
+        }
+        snap.set("round1", r1Arr);
+        return snap;
     }
 
     private void deactivateBrackets(UUID orgId, List<DivisionRun> brackets) {
@@ -305,48 +683,96 @@ public class BracketService {
         }
     }
 
-    List<Person> seedCompetitorsBySchool(UUID orgId, List<Person> competitors) {
+    private void seedAndPopulateBracket(UUID orgId, DivisionRun bracket, List<Person> competitors) {
+        if (competitors.isEmpty()) {
+            return;
+        }
         Map<UUID, School> schoolMap = schoolRepository.findByOrgIdOrderByNameAsc(orgId).stream()
             .collect(Collectors.toMap(School::getId, Function.identity()));
+        Map<UUID, Person> personById = competitors.stream()
+            .collect(Collectors.toMap(Person::getId, Function.identity(), (a, b) -> a));
 
-        Map<String, List<Person>> groups = new LinkedHashMap<>();
+        List<BracketSeedingEngine.SeedingCandidate> candidates = new ArrayList<>(competitors.size());
         for (Person p : competitors) {
-            String key = p.getSchoolId() != null ? p.getSchoolId().toString() : "NONE_" + p.getId();
-            groups.computeIfAbsent(key, k -> new ArrayList<>()).add(p);
+            School school = p.getSchoolId() != null ? schoolMap.get(p.getSchoolId()) : null;
+            String schoolName = school != null ? (school.getDisplayName() != null ? school.getDisplayName() : school.getName()) : null;
+            String city = p.getCity() != null && !p.getCity().isBlank() ? p.getCity() : (school != null ? school.getCity() : null);
+            String state = p.getState() != null && !p.getState().isBlank() ? p.getState() : (school != null ? school.getState() : null);
+            candidates.add(new BracketSeedingEngine.SeedingCandidate(
+                p.getId(),
+                p.getFirstName() + " " + p.getLastName(),
+                schoolName,
+                city,
+                state,
+                0
+            ));
         }
 
-        List<Map.Entry<String, List<Person>>> sortedGroups = new ArrayList<>(groups.entrySet());
-        sortedGroups.sort((a, b) -> {
-            int sizeCmp = Integer.compare(b.getValue().size(), a.getValue().size());
-            if (sizeCmp != 0) return sizeCmp;
-            School sa = a.getValue().get(0).getSchoolId() != null ? schoolMap.get(a.getValue().get(0).getSchoolId()) : null;
-            School sb = b.getValue().get(0).getSchoolId() != null ? schoolMap.get(b.getValue().get(0).getSchoolId()) : null;
-            String cityA = sa != null && sa.getCity() != null ? sa.getCity() : "";
-            String cityB = sb != null && sb.getCity() != null ? sb.getCity() : "";
-            int cityCmp = cityA.compareToIgnoreCase(cityB);
-            if (cityCmp != 0) return cityCmp;
-            String nameA = sa != null && sa.getName() != null ? sa.getName() : "";
-            String nameB = sb != null && sb.getName() != null ? sb.getName() : "";
-            return nameA.compareToIgnoreCase(nameB);
-        });
+        long seed = bracket.getId() != null ? bracket.getId().getLeastSignificantBits() : 42L;
+        BracketSeedingEngine.SeedingResult result = bracketSeedingEngine.seed(candidates, seed);
 
-        List<Person> result = new ArrayList<>();
-        for (Map.Entry<String, List<Person>> entry : sortedGroups) {
-            List<Person> group = new ArrayList<>(entry.getValue());
-            Collections.shuffle(group);
-            result.addAll(group);
-        }
-        return result;
+        List<Person> ordered = result.orderedSeeds().stream()
+            .map(c -> personById.get(c.id()))
+            .filter(Objects::nonNull)
+            .toList();
+        List<Person> round1Slots = result.round1Slots().stream()
+            .map(c -> c != null ? personById.get(c.id()) : null)
+            .toList();
+
+        populateBracketEntriesAndMatches(orgId, bracket, ordered, round1Slots);
     }
 
-    private void populateBracketEntriesAndMatches(UUID orgId, DivisionRun bracket, List<Person> orderedCompetitors) {
+    private List<Person> buildOrderedRound1Slots(List<Person> ordered) {
+        if (ordered.size() <= 1) {
+            return new ArrayList<>(ordered);
+        }
+        int n = ordered.size();
+        int p = 1;
+        while (p < n) {
+            p <<= 1;
+        }
+        List<Person> slots = new ArrayList<>(p);
+        partitionOrdered(ordered, p, slots);
+        return slots;
+    }
+
+    private void partitionOrdered(List<Person> group, int capacity, List<Person> outSlots) {
+        if (capacity == 2) {
+            if (group.size() == 2) {
+                outSlots.add(group.get(0));
+                outSlots.add(group.get(1));
+            } else if (group.size() == 1) {
+                outSlots.add(group.get(0));
+                outSlots.add(null);
+            } else {
+                outSlots.add(null);
+                outSlots.add(null);
+            }
+            return;
+        }
+        int n = group.size();
+        int leftCount = (n + 1) / 2;
+        partitionOrdered(group.subList(0, leftCount), capacity / 2, outSlots);
+        partitionOrdered(group.subList(leftCount, n), capacity / 2, outSlots);
+    }
+
+    private void populateBracketEntriesAndMatches(
+        UUID orgId,
+        DivisionRun bracket,
+        List<Person> orderedCompetitors,
+        List<Person> round1Slots
+    ) {
         Map<UUID, School> schoolMap = schoolRepository.findByOrgIdOrderByNameAsc(orgId).stream()
             .collect(Collectors.toMap(School::getId, Function.identity()));
 
         for (int i = 0; i < orderedCompetitors.size(); i++) {
             Person p = orderedCompetitors.get(i);
             School school = p.getSchoolId() != null ? schoolMap.get(p.getSchoolId()) : null;
-            String fullName = p.getFirstName() + " " + p.getLastName();
+            String fullName = (p.getFirstName() + " " + p.getLastName()).trim();
+            String publicName = PublicNameFormatter.toPublicDisplayName(p.getFirstName(), p.getLastName());
+            String city = p.getCity() != null && !p.getCity().isBlank() ? p.getCity() : (school != null ? school.getCity() : null);
+            String state = p.getState() != null && !p.getState().isBlank() ? p.getState() : (school != null ? school.getState() : null);
+
             competitorEntryRepository.save(CompetitorEntry.builder()
                 .orgId(orgId)
                 .divisionRunId(bracket.getId())
@@ -354,37 +780,28 @@ public class BracketService {
                 .sourceSubmissionId(p.getSourceSubmissionId())
                 .competitorNumber(i + 1)
                 .displayName(fullName)
-                .publicDisplayName(fullName)
+                .publicDisplayName(publicName)
                 .clubOrTeam(school != null ? (school.getDisplayName() != null ? school.getDisplayName() : school.getName()) : null)
+                .city(city)
+                .state(state)
                 .seed(i + 1)
                 .status("CHECKED_IN")
                 .build());
         }
 
-        if ("SCORED".equalsIgnoreCase(bracket.getBracketType()) || orderedCompetitors.isEmpty()) {
+        if ("SCORED".equalsIgnoreCase(bracket.getBracketType()) || orderedCompetitors.size() < 2) {
             return;
         }
 
-        int n = orderedCompetitors.size();
-        int p = 2;
-        while (p < n) {
-            p *= 2;
-        }
-        int totalRounds = (int) (Math.log(p) / Math.log(2));
-        int[] seedPositions = generateSeedArray(p);
-
-        Person[] slots = new Person[p];
-        for (int i = 0; i < p; i++) {
-            int seedIdx = seedPositions[i] - 1;
-            slots[i] = seedIdx < n ? orderedCompetitors.get(seedIdx) : null;
-        }
+        int slotCount = round1Slots.size();
+        int totalRounds = (int) (Math.log(slotCount) / Math.log(2));
 
         List<MatchOrHeat> currentRound = new ArrayList<>();
         int matchOrder = 1;
         int pos = 1;
-        for (int i = 0; i < p; i += 2) {
-            Person c1 = slots[i];
-            Person c2 = slots[i + 1];
+        for (int i = 0; i < slotCount; i += 2) {
+            Person c1 = round1Slots.get(i);
+            Person c2 = round1Slots.get(i + 1);
             boolean isBye = (c1 == null || c2 == null);
             UUID winnerId = isBye ? (c1 != null ? c1.getId() : (c2 != null ? c2.getId() : null)) : null;
 
@@ -406,6 +823,9 @@ public class BracketService {
             pos++;
         }
 
+        Map<UUID, Person> orderedById = orderedCompetitors.stream()
+            .collect(Collectors.toMap(Person::getId, Function.identity(), (a, b) -> a));
+
         for (int r = 2; r <= totalRounds; r++) {
             List<MatchOrHeat> nextRound = new ArrayList<>();
             pos = 1;
@@ -415,13 +835,8 @@ public class BracketService {
 
                 UUID c1Id = pm1.getWinnerPersonId();
                 UUID c2Id = pm2.getWinnerPersonId();
-                boolean pm1DeadBye = "BYE".equals(pm1.getStatus()) && c1Id == null;
-                boolean pm2DeadBye = "BYE".equals(pm2.getStatus()) && c2Id == null;
-                boolean isBye = pm1DeadBye || pm2DeadBye;
-                UUID winnerId = isBye ? (c1Id != null ? c1Id : c2Id) : null;
-
-                Person c1 = c1Id != null ? orderedCompetitors.stream().filter(x -> x.getId().equals(c1Id)).findFirst().orElse(null) : null;
-                Person c2 = c2Id != null ? orderedCompetitors.stream().filter(x -> x.getId().equals(c2Id)).findFirst().orElse(null) : null;
+                Person c1 = c1Id != null ? orderedById.get(c1Id) : null;
+                Person c2 = c2Id != null ? orderedById.get(c2Id) : null;
 
                 MatchOrHeat m = matchOrHeatRepository.save(MatchOrHeat.builder()
                     .orgId(orgId)
@@ -432,11 +847,10 @@ public class BracketService {
                     .parentMatch2Id(pm2.getId())
                     .competitor1PersonId(c1Id)
                     .competitor2PersonId(c2Id)
-                    .winnerPersonId(winnerId)
-                    .status(isBye ? "BYE" : "PENDING")
+                    .status("PENDING")
                     .matchOrder(matchOrder++)
                     .matchIdentifier("R" + r + "-M" + pos)
-                    .participantsJson(buildParticipantsJson(c1, c2, winnerId, false))
+                    .participantsJson(buildParticipantsJson(c1, c2, null, false))
                     .clockStateJson(defaultClockStateJson())
                     .build());
 
@@ -456,18 +870,20 @@ public class BracketService {
         ObjectNode node = objectMapper.createObjectNode();
         String fallback = isRound1 ? "BYE" : "TBD";
         if (c1 != null) {
-            String fullName = c1.getFirstName() + " " + c1.getLastName();
+            String fullName = (c1.getFirstName() + " " + c1.getLastName()).trim();
+            String publicName = PublicNameFormatter.toPublicDisplayName(c1.getFirstName(), c1.getLastName());
             node.put("competitor1Id", c1.getId().toString());
             node.put("competitor1Name", fullName);
-            node.set("red", buildCornerNode(c1.getId().toString(), fullName));
+            node.set("red", buildCornerNode(c1.getId().toString(), publicName));
         } else {
             node.set("red", buildCornerNode(null, fallback));
         }
         if (c2 != null) {
-            String fullName = c2.getFirstName() + " " + c2.getLastName();
+            String fullName = (c2.getFirstName() + " " + c2.getLastName()).trim();
+            String publicName = PublicNameFormatter.toPublicDisplayName(c2.getFirstName(), c2.getLastName());
             node.put("competitor2Id", c2.getId().toString());
             node.put("competitor2Name", fullName);
-            node.set("blue", buildCornerNode(c2.getId().toString(), fullName));
+            node.set("blue", buildCornerNode(c2.getId().toString(), publicName));
         } else {
             node.set("blue", buildCornerNode(null, fallback));
         }
@@ -477,19 +893,19 @@ public class BracketService {
         return node;
     }
 
-    private ObjectNode buildCornerNode(String personId, String displayName) {
+    private ObjectNode buildCornerNode(String personId, String publicDisplayName) {
         ObjectNode corner = objectMapper.createObjectNode();
         if (personId != null) {
             corner.put("personId", personId);
         }
-        corner.put("publicDisplayName", displayName);
+        corner.put("publicDisplayName", publicDisplayName);
         corner.put("club", "");
         corner.put("score", 0);
         corner.put("warnings", 0);
         return corner;
     }
 
-    private tools.jackson.databind.JsonNode defaultClockStateJson() {
+    private JsonNode defaultClockStateJson() {
         return objectMapper.valueToTree(Map.of(
             "clockStatus", "PAUSED",
             "remainingMs", 120000,

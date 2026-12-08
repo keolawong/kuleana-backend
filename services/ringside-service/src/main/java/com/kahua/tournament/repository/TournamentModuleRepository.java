@@ -13,4 +13,5 @@ public interface TournamentModuleRepository extends JpaRepository<TournamentModu
     List<TournamentModule> findByTournamentIdAndOrgIdOrderByNameAsc(UUID tournamentId, UUID orgId);
     Optional<TournamentModule> findByIdAndOrgId(UUID id, UUID orgId);
     Optional<TournamentModule> findByTournamentIdAndOrgIdAndDisplayNameIgnoreCase(UUID tournamentId, UUID orgId, String displayName);
+    Optional<TournamentModule> findByTournamentIdAndOrgIdAndSourceIntakeJobId(UUID tournamentId, UUID orgId, String sourceIntakeJobId);
 }

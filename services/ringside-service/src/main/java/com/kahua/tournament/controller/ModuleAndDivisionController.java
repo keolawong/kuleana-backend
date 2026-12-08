@@ -12,9 +12,13 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -28,6 +32,7 @@ public class ModuleAndDivisionController {
     private final TournamentModuleRepository moduleRepository;
     private final DivisionRepository divisionRepository;
     private final DivisionService divisionService;
+    private final ObjectMapper objectMapper;
 
     @GetMapping("/{tournamentId}/modules")
     public ResponseEntity<List<TournamentModule>> listModules(
@@ -104,24 +109,29 @@ public class ModuleAndDivisionController {
         Authentication auth
     ) {
         UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
-        String name = (String) body.get("name");
-        return ResponseEntity.ok(divisionRepository.save(Division.builder()
-            .orgId(orgId)
-            .moduleId(UUID.fromString(String.valueOf(body.get("moduleId"))))
-            .rankGroupId(UUID.fromString(String.valueOf(body.get("rankGroupId"))))
-            .genderItemId(UUID.fromString(String.valueOf(body.get("genderItemId"))))
-            .name(name)
-            .displayName((String) body.getOrDefault("displayName", name))
-            .minAge(parseInt(body.get("minAge")))
-            .maxAge(parseInt(body.get("maxAge")))
-            .minHeight(parseDecimal(body.get("minHeight")))
-            .maxHeight(parseDecimal(body.get("maxHeight")))
-            .minWeight(parseDecimal(body.get("minWeight")))
-            .maxWeight(parseDecimal(body.get("maxWeight")))
-            .pss(parseInt(body.get("pss")))
-            .hogu(parseInt(body.get("hogu")))
-            .isActive(!Boolean.FALSE.equals(body.get("isActive")))
-            .build()));
+        return ResponseEntity.ok(divisionRepository.save(buildDivisionFromMap(orgId, body)));
+    }
+
+    @PostMapping("/{tournamentId}/divisions/bulk")
+    public ResponseEntity<List<Division>> createDivisionsBulk(
+        @PathVariable UUID tournamentId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody Map<String, Object> body,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID defaultModuleId = parseUuid(body.get("moduleId"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> items = (List<Map<String, Object>>) body.getOrDefault("divisions", List.of());
+        List<Division> toSave = new ArrayList<>();
+        for (Map<String, Object> item : items) {
+            if (item.get("moduleId") == null && defaultModuleId != null) {
+                item = new java.util.HashMap<>(item);
+                item.put("moduleId", defaultModuleId.toString());
+            }
+            toSave.add(buildDivisionFromMap(orgId, item));
+        }
+        return ResponseEntity.ok(divisionRepository.saveAll(toSave));
     }
 
     @PutMapping("/divisions/{divisionId}")
@@ -136,8 +146,9 @@ public class ModuleAndDivisionController {
             .orElseThrow(() -> new IllegalArgumentException("Division not found"));
         if (body.containsKey("name")) div.setName((String) body.get("name"));
         if (body.containsKey("displayName")) div.setDisplayName((String) body.get("displayName"));
-        if (body.containsKey("rankGroupId")) div.setRankGroupId(UUID.fromString(String.valueOf(body.get("rankGroupId"))));
-        if (body.containsKey("genderItemId")) div.setGenderItemId(UUID.fromString(String.valueOf(body.get("genderItemId"))));
+        if (body.containsKey("rankGroupId")) div.setRankGroupId(parseUuid(body.get("rankGroupId")));
+        if (body.containsKey("genderItemId")) div.setGenderItemId(parseUuid(body.get("genderItemId")));
+        if (body.containsKey("criteriaJson")) div.setCriteriaJson(parseJsonNode(body.get("criteriaJson")));
         if (body.containsKey("minAge")) div.setMinAge(parseInt(body.get("minAge")));
         if (body.containsKey("maxAge")) div.setMaxAge(parseInt(body.get("maxAge")));
         if (body.containsKey("minHeight")) div.setMinHeight(parseDecimal(body.get("minHeight")));
@@ -149,6 +160,61 @@ public class ModuleAndDivisionController {
         if (body.containsKey("isActive")) div.setActive(Boolean.TRUE.equals(body.get("isActive")));
         div.setUpdatedAtUtc(Instant.now());
         return ResponseEntity.ok(divisionRepository.save(div));
+    }
+
+    @PostMapping("/modules/{moduleId}/divisions/preview-count")
+    public ResponseEntity<DivisionService.DivisionPreviewResult> previewDivisionMatches(
+        @PathVariable UUID moduleId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody Map<String, Object> body,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        Map<String, Object> specMap = new java.util.HashMap<>(body);
+        specMap.put("moduleId", moduleId.toString());
+        if (!specMap.containsKey("name")) {
+            specMap.put("name", "Preview");
+        }
+        Division spec = buildDivisionFromMap(orgId, specMap);
+        return ResponseEntity.ok(divisionService.previewDivisionMatches(orgId, moduleId, spec));
+    }
+
+    @GetMapping("/modules/{moduleId}/coverage")
+    public ResponseEntity<DivisionService.EventCoverageSummary> getModuleCoverage(
+        @PathVariable UUID moduleId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(divisionService.getEventCoverageSummary(orgId, moduleId));
+    }
+
+    private Division buildDivisionFromMap(UUID orgId, Map<String, Object> body) {
+        String name = (String) body.get("name");
+        return Division.builder()
+            .orgId(orgId)
+            .moduleId(UUID.fromString(String.valueOf(body.get("moduleId"))))
+            .rankGroupId(parseUuid(body.get("rankGroupId")))
+            .genderItemId(parseUuid(body.get("genderItemId")))
+            .criteriaJson(parseJsonNode(body.get("criteriaJson")))
+            .name(name)
+            .displayName((String) body.getOrDefault("displayName", name))
+            .minAge(parseInt(body.get("minAge")))
+            .maxAge(parseInt(body.get("maxAge")))
+            .minHeight(parseDecimal(body.get("minHeight")))
+            .maxHeight(parseDecimal(body.get("maxHeight")))
+            .minWeight(parseDecimal(body.get("minWeight")))
+            .maxWeight(parseDecimal(body.get("maxWeight")))
+            .pss(parseInt(body.get("pss")))
+            .hogu(parseInt(body.get("hogu")))
+            .isActive(!Boolean.FALSE.equals(body.get("isActive")))
+            .build();
+    }
+
+    private JsonNode parseJsonNode(Object v) {
+        if (v == null) return JsonNodeFactory.instance.objectNode();
+        if (v instanceof JsonNode node) return node;
+        return objectMapper.valueToTree(v);
     }
 
     @GetMapping("/divisions/{divisionId}/competitors")

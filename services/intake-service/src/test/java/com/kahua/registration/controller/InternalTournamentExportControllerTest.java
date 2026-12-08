@@ -23,6 +23,7 @@ class InternalTournamentExportControllerTest {
     @Autowired private InternalTournamentExportController controller;
     @Autowired private RegistrationFormRepository formRepository;
     @Autowired private RegistrationFormVersionRepository versionRepository;
+    @Autowired private RegistrationJobRepository jobRepository;
     @Autowired private RegistrationOptionRepository optionRepository;
     @Autowired private RegistrationSubmissionRepository submissionRepository;
     @Autowired private RegistrationSubmissionSelectionRepository selectionRepository;
@@ -91,5 +92,56 @@ class InternalTournamentExportControllerTest {
         assertThat(comp.displayName()).isEqualTo("Jordan Kamehameha");
         assertThat(comp.publicDisplayName()).isEqualTo("Jordan K.");
         assertThat(comp.clubOrTeam()).isEqualTo("Honolulu Dojo");
+    }
+
+    @Test
+    void exportsOperationAndFormEventsWithStableJobRef() {
+        UUID orgId = UUID.randomUUID();
+        UUID opId = UUID.randomUUID();
+        String jobRef = UUID.randomUUID().toString();
+
+        RegistrationForm form = formRepository.save(RegistrationForm.builder()
+            .orgId(orgId)
+            .slug("op-events-" + UUID.randomUUID())
+            .title("Regional Open")
+            .formMode(FormMode.COMPETITION_CATEGORIES)
+            .externalEventId(opId.toString())
+            .build());
+
+        RegistrationFormVersion version = versionRepository.save(RegistrationFormVersion.builder()
+            .form(form)
+            .version(1)
+            .schemaJson(objectMapper.createObjectNode())
+            .logicRulesJson(objectMapper.createArrayNode())
+            .configJson(objectMapper.createObjectNode())
+            .cutoffWindowsJson(objectMapper.createArrayNode())
+            .build());
+
+        RegistrationJob job = jobRepository.save(RegistrationJob.builder()
+            .formVersion(version)
+            .title("Pickleball Doubles")
+            .externalJobRef(jobRef)
+            .sortOrder(0)
+            .build());
+
+        optionRepository.save(RegistrationOption.builder()
+            .formVersion(version)
+            .job(job)
+            .optionType("DIVISION")
+            .label("Register")
+            .metadataJson(objectMapper.createObjectNode())
+            .visibleToRolesJson(objectMapper.createArrayNode())
+            .build());
+
+        var opEvents = controller.exportOperationEvents(opId.toString(), orgId, "test-internal-key", null).getBody();
+        assertThat(opEvents).isNotNull();
+        assertThat(opEvents.events()).hasSize(1);
+        assertThat(opEvents.events().getFirst().externalJobRef()).isEqualTo(jobRef);
+        assertThat(opEvents.events().getFirst().title()).isEqualTo("Pickleball Doubles");
+
+        var formEvents = controller.exportFormEvents(form.getId(), "test-internal-key", null).getBody();
+        assertThat(formEvents).isNotNull();
+        assertThat(formEvents.events()).hasSize(1);
+        assertThat(formEvents.events().getFirst().options()).hasSize(1);
     }
 }

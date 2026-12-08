@@ -45,6 +45,10 @@ public class CloudTasksService {
         this.tasksEnabled = true;
     }
 
+    public boolean isTasksEnabled() {
+        return tasksEnabled;
+    }
+
     public synchronized CloudTasksClient getClient() throws IOException {
         if (this.cloudTasksClient == null || this.cloudTasksClient.isShutdown() || this.cloudTasksClient.isTerminated()) {
             this.cloudTasksClient = CloudTasksClient.create();

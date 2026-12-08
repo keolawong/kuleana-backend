@@ -7,6 +7,7 @@ import org.hibernate.type.SqlTypes;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.UUID;
 
 @Entity
@@ -50,6 +51,23 @@ public class Tournament {
 
     @Column(name = "ends_at_utc")
     private Instant endsAtUtc;
+
+    @Column(name = "operation_id")
+    private UUID operationId;
+
+    @Column(name = "source_form_id")
+    private UUID sourceFormId;
+
+    @Column(name = "event_timezone", nullable = false, length = 100)
+    @Builder.Default
+    private String eventTimezone = "America/Denver";
+
+    @Column(name = "age_cutoff_strategy", nullable = false, length = 32)
+    @Builder.Default
+    private String ageCutoffStrategy = "EVENT_START_DATE";
+
+    @Column(name = "age_cutoff_date")
+    private LocalDate ageCutoffDate;
 
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "settings_json", columnDefinition = "jsonb", nullable = false)
