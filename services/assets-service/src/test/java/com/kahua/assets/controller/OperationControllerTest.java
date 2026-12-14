@@ -5,7 +5,9 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.kahua.assets.dto.OperationDto;
 import com.kahua.assets.dto.OperationPatchDto;
 import com.kahua.assets.entity.Operation;
+import com.kahua.assets.repository.OperationRepository;
 import com.kahua.assets.service.OperationService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -13,11 +15,15 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -34,6 +40,9 @@ class OperationControllerTest {
     @Mock
     private OperationService operationService;
 
+    @Mock
+    private OperationRepository operationRepository;
+
     @InjectMocks
     private OperationController operationController;
 
@@ -41,18 +50,28 @@ class OperationControllerTest {
 
     private Operation mockOperation;
     private UUID mockId;
+    private UUID mockOrgId;
 
     @BeforeEach
     void setUp() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("testuser", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
         mockMvc = MockMvcBuilders.standaloneSetup(operationController).build();
         objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
         
         mockId = UUID.randomUUID();
+        mockOrgId = UUID.randomUUID();
         mockOperation = new Operation();
         mockOperation.setOperationId(mockId);
+        mockOperation.setOrgId(mockOrgId);
         mockOperation.setName("Test Op");
         mockOperation.setStartDate(LocalDate.now());
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -65,6 +84,7 @@ class OperationControllerTest {
         when(operationService.createOperation(any(OperationDto.class))).thenReturn(mockOperation);
 
         mockMvc.perform(post("/api/operations")
+                .header("X-Org-Id", mockOrgId.toString())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(dto)))
                 .andExpect(status().isCreated())
@@ -76,6 +96,7 @@ class OperationControllerTest {
     void updateOperation_shouldReturn200() throws Exception {
         OperationPatchDto patch = new OperationPatchDto();
         
+        when(operationRepository.findById(mockId)).thenReturn(Optional.of(mockOperation));
         when(operationService.updateOperation(eq(mockId), any(OperationPatchDto.class))).thenReturn(mockOperation);
 
         mockMvc.perform(patch("/api/operations/{id}", mockId)

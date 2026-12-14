@@ -1,6 +1,7 @@
 package com.kahua.tournament.controller;
 
 import com.kahua.tournament.service.IntakeIntegrationService;
+import com.kuleanasystems.security.InternalApiKeyValidator;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -17,7 +18,7 @@ public class InternalIntakeSyncController {
 
     private final IntakeIntegrationService intakeIntegrationService;
 
-    @Value("${security.internal-task-api-key:default-internal-key-change-me}")
+    @Value("${security.internal-task-api-key}")
     private String internalApiKey;
 
     @PostMapping("/intake-sync")
@@ -27,7 +28,7 @@ public class InternalIntakeSyncController {
         @RequestBody IntakeIntegrationService.IntakeSyncRequest request
     ) {
         String provided = taskKey != null && !taskKey.isBlank() ? taskKey : apiKey;
-        if (internalApiKey == null || !internalApiKey.equals(provided)) {
+        if (!InternalApiKeyValidator.isValid(internalApiKey, provided)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid internal API key");
         }
         return ResponseEntity.ok(intakeIntegrationService.processIntakeSync(request));

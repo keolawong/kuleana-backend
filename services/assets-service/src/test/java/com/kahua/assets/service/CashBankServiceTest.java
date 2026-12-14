@@ -7,12 +7,16 @@ import com.kahua.assets.entity.Operation;
 import com.kahua.assets.entity.Shift;
 import com.kahua.assets.repository.*;
 import jakarta.persistence.EntityNotFoundException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -43,12 +47,19 @@ class CashBankServiceTest {
 
     @BeforeEach
     void setUp() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("cashier-user", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
         mockOperationId = UUID.randomUUID();
         mockDto = new CashBankDto();
         mockDto.setBankName("Vault Bank 1");
         mockDto.setStartingAmount(new BigDecimal("1000.00"));
         mockDto.setOperationId(mockOperationId);
         mockDto.setStatus("UNASSIGNED");
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -338,5 +349,34 @@ class CashBankServiceTest {
         assertThat(updated.getPerson()).isEqualTo(person);
         verify(personRepository, times(1)).findById(stickerId);
         verify(personStickerRepository, times(1)).findById(stickerId);
+    }
+
+    @Test
+    void createCashBank_shouldUseAuthenticatedUsernameForCreatedBy() {
+        Operation mockOp = new Operation();
+        mockOp.setOperationId(mockOperationId);
+        when(operationRepository.findById(mockOperationId)).thenReturn(Optional.of(mockOp));
+        when(cashBankRepository.save(any(CashBank.class))).thenAnswer(i -> i.getArgument(0));
+
+        CashBank created = cashBankService.createCashBank(mockDto);
+
+        assertThat(created.getCreatedBy()).isEqualTo("cashier-user");
+    }
+
+    @Test
+    void createCashBank_shouldRejectCrossTenantOperation() {
+        UUID otherOrgId = UUID.randomUUID();
+        UUID callerOrgId = UUID.randomUUID();
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("user", null, List.of(new SimpleGrantedAuthority("ORG_" + callerOrgId))));
+
+        Operation otherOp = new Operation();
+        otherOp.setOperationId(mockOperationId);
+        otherOp.setOrgId(otherOrgId);
+        when(operationRepository.findById(mockOperationId)).thenReturn(Optional.of(otherOp));
+
+        assertThatThrownBy(() -> cashBankService.createCashBank(mockDto))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("Access denied to organization");
     }
 }

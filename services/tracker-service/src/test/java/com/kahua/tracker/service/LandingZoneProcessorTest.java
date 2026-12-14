@@ -41,6 +41,7 @@ class LandingZoneProcessorTest {
         record.setPayload(mockPayload);
         record.setOriginalUser("testuser");
         
+        when(landingZoneRepository.claimForProcessing(eq(recordId), anyString(), eq(0))).thenReturn(1);
         when(landingZoneRepository.findById(recordId)).thenReturn(Optional.of(record));
         
         TrackingStatusRequest mockRequest = new TrackingStatusRequest();
@@ -48,9 +49,8 @@ class LandingZoneProcessorTest {
 
         landingZoneProcessor.processLandingZoneRecord(recordId, 0);
 
-        verify(trackingService, times(1)).processTrackingStatusAsync(eq(mockRequest), eq("testuser"));
+        verify(trackingService, times(1)).processTrackingStatusAsync(eq(mockRequest), eq("testuser"), eq(recordId));
         assertEquals("COMPLETED", record.getStatus());
-        assertEquals(0, record.getRetryCount());
         assertNull(record.getErrorMessage());
     }
 
@@ -63,12 +63,13 @@ class LandingZoneProcessorTest {
         record.setPayload(mockPayload);
         record.setOriginalUser("testuser");
 
+        when(landingZoneRepository.claimForProcessing(eq(recordId), anyString(), eq(0))).thenReturn(1);
         when(landingZoneRepository.findById(recordId)).thenReturn(Optional.of(record));
 
         TrackingStatusRequest mockRequest = new TrackingStatusRequest();
         when(objectMapper.treeToValue(record.getPayload(), TrackingStatusRequest.class)).thenReturn(mockRequest);
 
-        doThrow(new RuntimeException("Transient DB timeout")).when(trackingService).processTrackingStatusAsync(eq(mockRequest), eq("testuser"));
+        doThrow(new RuntimeException("Transient DB timeout")).when(trackingService).processTrackingStatusAsync(eq(mockRequest), eq("testuser"), eq(recordId));
 
         // On attempt 1 (retryCount = 0), should record status PROCESSING, error message, retryCount, and rethrow
         RuntimeException thrown = assertThrows(RuntimeException.class, () ->
@@ -91,12 +92,13 @@ class LandingZoneProcessorTest {
         record.setPayload(mockPayload);
         record.setOriginalUser("testuser");
         
+        when(landingZoneRepository.claimForProcessing(eq(recordId), anyString(), eq(4))).thenReturn(1);
         when(landingZoneRepository.findById(recordId)).thenReturn(Optional.of(record));
         
         TrackingStatusRequest mockRequest = new TrackingStatusRequest();
         when(objectMapper.treeToValue(record.getPayload(), TrackingStatusRequest.class)).thenReturn(mockRequest);
         
-        doThrow(new RuntimeException("Fatal error")).when(trackingService).processTrackingStatusAsync(eq(mockRequest), eq("testuser"));
+        doThrow(new RuntimeException("Fatal error")).when(trackingService).processTrackingStatusAsync(eq(mockRequest), eq("testuser"), eq(recordId));
 
         // On 5th attempt (retryCount = 4), should mark FAILED, record error and retryCount, and NOT rethrow exception
         assertDoesNotThrow(() -> landingZoneProcessor.processLandingZoneRecord(recordId, 4));
@@ -114,6 +116,7 @@ class LandingZoneProcessorTest {
         record.setId(recordId);
         record.setStatus("COMPLETED");
 
+        when(landingZoneRepository.claimForProcessing(eq(recordId), anyString(), eq(0))).thenReturn(0);
         when(landingZoneRepository.findById(recordId)).thenReturn(Optional.of(record));
 
         landingZoneProcessor.processLandingZoneRecord(recordId, 0);

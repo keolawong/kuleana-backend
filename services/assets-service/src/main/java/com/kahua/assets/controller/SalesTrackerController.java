@@ -3,6 +3,7 @@ package com.kahua.assets.controller;
 import com.kahua.assets.dto.ShiftSalesDto;
 import com.kahua.assets.dto.ShiftWorkerDto;
 import com.kahua.assets.service.SalesTrackerService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -29,7 +30,7 @@ public class SalesTrackerController {
     @PreAuthorize("hasAnyRole('ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'PAGE_/SALES-TRACKER', 'PAGE_/sales-tracker')")
     public ResponseEntity<ShiftSalesDto> recordSnapshot(
             @PathVariable UUID shiftId,
-            @RequestBody ShiftSalesDto dto) {
+            @Valid @RequestBody ShiftSalesDto dto) {
         ShiftSalesDto saved = salesTrackerService.saveShiftSales(shiftId, dto);
         return ResponseEntity.status(HttpStatus.CREATED).body(saved);
     }
@@ -44,7 +45,7 @@ public class SalesTrackerController {
     @PreAuthorize("hasAnyRole('ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'PAGE_/SALES-TRACKER', 'PAGE_/sales-tracker')")
     public ResponseEntity<List<ShiftWorkerDto>> updateRoles(
             @PathVariable UUID shiftId,
-            @RequestBody List<ShiftWorkerDto> dtos) {
+            @Valid @RequestBody List<ShiftWorkerDto> dtos) {
         return ResponseEntity.ok(salesTrackerService.updateShiftWorkers(shiftId, dtos));
     }
 

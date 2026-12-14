@@ -6,6 +6,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClient;
@@ -44,7 +45,7 @@ public class IntakeIntegrationService {
     @Value("${tournament.registration-base-url:http://localhost:8084}")
     private String registrationBaseUrl;
 
-    @Value("${security.internal-task-api-key:default-internal-key-change-me}")
+    @Value("${security.internal-task-api-key}")
     private String internalApiKey;
 
     public record SelectionItem(
@@ -273,6 +274,48 @@ public class IntakeIntegrationService {
             synced.add(moduleRepository.save(module));
         }
         return synced;
+    }
+
+    public Map<String, Object> syncIntakeRegistrations(UUID orgId, UUID tournamentId) {
+        Tournament tournament = tournamentRepository.findByIdAndOrgId(tournamentId, orgId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Tournament not found"));
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("orgId", orgId);
+        body.put("tournamentId", tournamentId);
+        if (tournament.getSourceFormId() != null) {
+            body.put("formId", tournament.getSourceFormId());
+        }
+        if (tournament.getOperationId() != null) {
+            body.put("operationId", tournament.getOperationId().toString());
+        }
+
+        RestClient client = restClientBuilder.baseUrl(registrationBaseUrl).build();
+        JsonNode response = client.post()
+            .uri("/api/internal/registration/replay-ringside-sync")
+            .contentType(MediaType.APPLICATION_JSON)
+            .header("X-Internal-Api-Key", internalApiKey)
+            .header("X-Internal-Task-Key", internalApiKey)
+            .body(body)
+            .retrieve()
+            .body(JsonNode.class);
+
+        if (response == null) {
+            return Map.of(
+                "formsScanned", 0,
+                "submissionsScanned", 0,
+                "syncedCount", 0,
+                "skippedCount", 0,
+                "failedCount", 0
+            );
+        }
+        return Map.of(
+            "formsScanned", response.path("formsScanned").asInt(0),
+            "submissionsScanned", response.path("submissionsScanned").asInt(0),
+            "syncedCount", response.path("syncedCount").asInt(0),
+            "skippedCount", response.path("skippedCount").asInt(0),
+            "failedCount", response.path("failedCount").asInt(0)
+        );
     }
 
     @Transactional(readOnly = true)

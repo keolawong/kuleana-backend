@@ -5,6 +5,7 @@ import com.kahua.tournament.entity.Person;
 import com.kahua.tournament.entity.TournamentModule;
 import com.kahua.tournament.repository.DivisionRepository;
 import com.kahua.tournament.repository.TournamentModuleRepository;
+import com.kahua.tournament.service.BracketService;
 import com.kahua.tournament.service.DivisionService;
 import com.kuleanasystems.security.TenantSecurityUtil;
 import lombok.RequiredArgsConstructor;
@@ -32,6 +33,7 @@ public class ModuleAndDivisionController {
     private final TournamentModuleRepository moduleRepository;
     private final DivisionRepository divisionRepository;
     private final DivisionService divisionService;
+    private final BracketService bracketService;
     private final ObjectMapper objectMapper;
 
     @GetMapping("/{tournamentId}/modules")
@@ -109,7 +111,9 @@ public class ModuleAndDivisionController {
         Authentication auth
     ) {
         UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
-        return ResponseEntity.ok(divisionRepository.save(buildDivisionFromMap(orgId, body)));
+        Division saved = divisionRepository.save(buildDivisionFromMap(orgId, body));
+        bracketService.syncBracketsForDivisions(orgId, List.of(saved));
+        return ResponseEntity.ok(saved);
     }
 
     @PostMapping("/{tournamentId}/divisions/bulk")
@@ -131,7 +135,9 @@ public class ModuleAndDivisionController {
             }
             toSave.add(buildDivisionFromMap(orgId, item));
         }
-        return ResponseEntity.ok(divisionRepository.saveAll(toSave));
+        List<Division> saved = divisionRepository.saveAll(toSave);
+        bracketService.syncBracketsForDivisions(orgId, saved);
+        return ResponseEntity.ok(saved);
     }
 
     @PutMapping("/divisions/{divisionId}")
@@ -159,7 +165,9 @@ public class ModuleAndDivisionController {
         if (body.containsKey("hogu")) div.setHogu(parseInt(body.get("hogu")));
         if (body.containsKey("isActive")) div.setActive(Boolean.TRUE.equals(body.get("isActive")));
         div.setUpdatedAtUtc(Instant.now());
-        return ResponseEntity.ok(divisionRepository.save(div));
+        Division saved = divisionRepository.save(div);
+        bracketService.syncBracketsForDivisions(orgId, List.of(saved));
+        return ResponseEntity.ok(saved);
     }
 
     @PostMapping("/modules/{moduleId}/divisions/preview-count")

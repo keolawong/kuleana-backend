@@ -45,7 +45,7 @@ public class TicketBookController {
     }
 
     @PatchMapping("/{ticketBookId}")
-    public ResponseEntity<TicketBook> updateTicketBook(@PathVariable UUID ticketBookId, @RequestBody TicketBookPatchDto ticketBookPatchDto) {
+    public ResponseEntity<TicketBook> updateTicketBook(@PathVariable UUID ticketBookId, @Valid @RequestBody TicketBookPatchDto ticketBookPatchDto) {
         TicketBook updatedTicketBook = ticketBookService.updateTicketBook(ticketBookId, ticketBookPatchDto);
         return ResponseEntity.ok(updatedTicketBook);
     }

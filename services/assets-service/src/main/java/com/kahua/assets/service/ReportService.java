@@ -3,6 +3,7 @@ package com.kahua.assets.service;
 import com.kahua.assets.dto.report.*;
 import com.kahua.assets.entity.*;
 import com.kahua.assets.repository.*;
+import com.kahua.assets.security.AssetTenantUtil;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.*;
@@ -49,6 +50,7 @@ public class ReportService {
     public ShiftReportDto getShiftReport(UUID shiftId) {
         Shift shift = shiftRepository.findById(shiftId)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Shift not found: " + shiftId));
+        AssetTenantUtil.requireShiftAccess(shift);
 
         Operation operation = shift.getOperation();
         BigDecimal ticketPrice = (operation != null && operation.getTicketPrice() != null)
@@ -140,6 +142,7 @@ public class ReportService {
     public OperationReportDto getOperationReport(UUID operationId) {
         Operation operation = operationRepository.findById(operationId)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Operation not found: " + operationId));
+        AssetTenantUtil.requireOperationAccess(operation);
 
         BigDecimal ticketPrice = operation.getTicketPrice() != null
             ? operation.getTicketPrice() : BigDecimal.valueOf(15.00);

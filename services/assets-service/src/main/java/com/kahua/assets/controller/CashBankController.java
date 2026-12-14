@@ -40,7 +40,7 @@ public class CashBankController {
     }
 
     @PatchMapping("/{cashBankId}")
-    public ResponseEntity<CashBank> updateCashBank(@PathVariable UUID cashBankId, @RequestBody CashBankPatchDto cashBankPatchDto) {
+    public ResponseEntity<CashBank> updateCashBank(@PathVariable UUID cashBankId, @Valid @RequestBody CashBankPatchDto cashBankPatchDto) {
         CashBank updatedCashBank = cashBankService.updateCashBank(cashBankId, cashBankPatchDto);
         return ResponseEntity.ok(updatedCashBank);
     }

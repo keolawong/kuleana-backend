@@ -14,5 +14,6 @@ public interface RegistrationFormRepository extends JpaRepository<RegistrationFo
     List<RegistrationForm> findByOrgIdOrderByCreatedAtUtcDesc(UUID orgId);
     List<RegistrationForm> findByOrgIdAndExternalEventIdOrderByCreatedAtUtcDesc(UUID orgId, String externalEventId);
     List<RegistrationForm> findByExternalEventIdOrderByCreatedAtUtcDesc(String externalEventId);
+    List<RegistrationForm> findByOrgIdAndTournamentId(UUID orgId, UUID tournamentId);
     List<RegistrationForm> findAllByOrderByCreatedAtUtcDesc();
 }

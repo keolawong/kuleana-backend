@@ -4,6 +4,7 @@ import com.kahua.assets.dto.SellerPerformanceDto;
 import com.kahua.assets.dto.SellerSessionStubDto;
 import com.kahua.assets.entity.*;
 import com.kahua.assets.repository.*;
+import com.kahua.assets.security.AssetTenantUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -33,11 +34,19 @@ public class SellerTrackingService {
 
     @Transactional(readOnly = true)
     public List<SellerPerformanceDto> getSellerPerformance(UUID operationId, UUID shiftId, UUID gateId, String search, Boolean activeOperationsOnly) {
-        log.info("Computing seller performance with filters: operationId={}, shiftId={}, gateId={}, search={}, activeOperationsOnly={}",
-                operationId, shiftId, gateId, search, activeOperationsOnly);
+        return getSellerPerformance(operationId, shiftId, gateId, search, activeOperationsOnly, null);
+    }
 
-        // 1. Fetch all persons
-        List<Person> allPersons = personRepository.findAll();
+    @Transactional(readOnly = true)
+    public List<SellerPerformanceDto> getSellerPerformance(UUID operationId, UUID shiftId, UUID gateId, String search, Boolean activeOperationsOnly, String orgIdHeader) {
+        UUID effectiveOrgId = AssetTenantUtil.resolveEffectiveOrgId(orgIdHeader);
+        log.info("Computing seller performance with filters: orgId={}, operationId={}, shiftId={}, gateId={}, search={}, activeOperationsOnly={}",
+                effectiveOrgId, operationId, shiftId, gateId, search, activeOperationsOnly);
+
+        // 1. Fetch all persons (scoped to effectiveOrgId when non-null)
+        List<Person> allPersons = personRepository.findAll().stream()
+                .filter(p -> effectiveOrgId == null || effectiveOrgId.equals(p.getOrgId()))
+                .collect(Collectors.toList());
         if (allPersons.isEmpty()) {
             return Collections.emptyList();
         }

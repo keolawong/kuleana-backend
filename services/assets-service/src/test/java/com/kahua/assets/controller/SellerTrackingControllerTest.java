@@ -76,7 +76,7 @@ public class SellerTrackingControllerTest {
                 .sessions(List.of(stub))
                 .build();
 
-        when(sellerTrackingService.getSellerPerformance(any(), any(), any(), any(), any()))
+        when(sellerTrackingService.getSellerPerformance(any(), any(), any(), any(), any(), any()))
                 .thenReturn(List.of(dto));
 
         mockMvc.perform(get("/api/seller-tracking/performance"))

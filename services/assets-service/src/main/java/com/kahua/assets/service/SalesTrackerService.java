@@ -10,6 +10,7 @@ import com.kahua.assets.entity.WindowSales;
 import com.kahua.assets.repository.ShiftRepository;
 import com.kahua.assets.repository.ShiftSalesRepository;
 import com.kahua.assets.repository.ShiftWorkerRepository;
+import com.kahua.assets.security.AssetTenantUtil;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -30,8 +31,20 @@ public class SalesTrackerService {
     private final ShiftWorkerRepository shiftWorkerRepository;
     private final ShiftRepository shiftRepository;
 
+    private void verifyShiftAccess(UUID shiftId) {
+        if (shiftId != null) {
+            shiftRepository.findById(shiftId).ifPresentOrElse(
+                    AssetTenantUtil::requireShiftAccess,
+                    AssetTenantUtil::requireAuthentication
+            );
+        } else {
+            AssetTenantUtil.requireAuthentication();
+        }
+    }
+
     @Transactional(readOnly = true)
     public List<ShiftSalesDto> getShiftSales(UUID shiftId) {
+        verifyShiftAccess(shiftId);
         List<ShiftSales> list = shiftSalesRepository.findByShift_ShiftIdOrderByRecordedAtAsc(shiftId);
         return list.stream().map(this::toDto).collect(Collectors.toList());
     }
@@ -40,6 +53,7 @@ public class SalesTrackerService {
     public ShiftSalesDto saveShiftSales(UUID shiftId, ShiftSalesDto dto) {
         Shift shift = shiftRepository.findById(shiftId)
                 .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + shiftId));
+        AssetTenantUtil.requireShiftAccess(shift);
 
         ShiftSales entity = new ShiftSales();
         entity.setShift(shift);
@@ -67,6 +81,7 @@ public class SalesTrackerService {
 
     @Transactional
     public List<ShiftWorkerDto> getShiftWorkers(UUID shiftId) {
+        verifyShiftAccess(shiftId);
         List<ShiftWorker> workers = shiftWorkerRepository.findByShift_ShiftIdOrderByRoleNameAsc(shiftId);
         if (workers.isEmpty()) {
             Shift shift = shiftRepository.findById(shiftId)
@@ -88,6 +103,7 @@ public class SalesTrackerService {
     public List<ShiftWorkerDto> updateShiftWorkers(UUID shiftId, List<ShiftWorkerDto> dtos) {
         Shift shift = shiftRepository.findById(shiftId)
                 .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + shiftId));
+        AssetTenantUtil.requireShiftAccess(shift);
 
         shiftWorkerRepository.deleteByShift_ShiftId(shiftId);
         shiftWorkerRepository.flush();
@@ -109,12 +125,14 @@ public class SalesTrackerService {
 
     @Transactional
     public void resetShiftSales(UUID shiftId) {
+        verifyShiftAccess(shiftId);
         shiftSalesRepository.deleteByShift_ShiftId(shiftId);
         shiftSalesRepository.flush();
     }
 
     @Transactional
     public void removeWindowSales(UUID shiftId, String windowName) {
+        verifyShiftAccess(shiftId);
         if (windowName == null || windowName.trim().isEmpty()) {
             return;
         }
@@ -135,6 +153,7 @@ public class SalesTrackerService {
 
     @Transactional
     public void removeGateSales(UUID shiftId, String gateName) {
+        verifyShiftAccess(shiftId);
         if (gateName == null || gateName.trim().isEmpty()) {
             return;
         }

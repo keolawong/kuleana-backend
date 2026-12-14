@@ -3,6 +3,7 @@ package com.kahua.assets.controller;
 import com.kahua.assets.dto.*;
 import com.kahua.assets.entity.Person;
 import com.kahua.assets.service.GateAssignmentService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -32,7 +33,7 @@ public class GateAssignmentController {
     @PreAuthorize("hasAnyRole('ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'PAGE_/GATE-ASSIGNMENTS', 'PAGE_/gate-assignments', 'PAGE_/PERSON-STICKERS', 'PAGE_/person-stickers')")
     public ResponseEntity<List<ShiftGateRequirementDto>> updateRequirements(
             @RequestParam UUID shiftId,
-            @RequestBody List<ShiftGateRequirementDto> dtos) {
+            @Valid @RequestBody List<ShiftGateRequirementDto> dtos) {
         return ResponseEntity.ok(gateAssignmentService.updateRequirements(shiftId, dtos));
     }
 
@@ -55,7 +56,7 @@ public class GateAssignmentController {
     @PreAuthorize("hasAnyRole('ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'PAGE_/GATE-ASSIGNMENTS', 'PAGE_/gate-assignments', 'PAGE_/ADMIN', 'PAGE_/admin')")
     public ResponseEntity<List<GatePresetQuotaDto>> updatePresetQuotas(
             @RequestParam(defaultValue = "BUSY") String presetType,
-            @RequestBody List<GatePresetQuotaDto> dtos) {
+            @Valid @RequestBody List<GatePresetQuotaDto> dtos) {
         return ResponseEntity.ok(gateAssignmentService.updatePresetQuotas(presetType, dtos));
     }
 
@@ -76,7 +77,7 @@ public class GateAssignmentController {
     @PreAuthorize("hasAnyRole('ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'PAGE_/GATE-ASSIGNMENTS', 'PAGE_/gate-assignments', 'PAGE_/PERSON-STICKERS', 'PAGE_/person-stickers')")
     public ResponseEntity<List<Person>> bulkUploadWorkers(
             @RequestParam UUID shiftId,
-            @RequestBody List<PersonBulkWorkerDto> dtos) {
+            @Valid @RequestBody List<PersonBulkWorkerDto> dtos) {
         return ResponseEntity.ok(gateAssignmentService.bulkUploadWorkers(shiftId, dtos));
     }
 
@@ -84,7 +85,7 @@ public class GateAssignmentController {
     @PreAuthorize("hasAnyRole('ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'PAGE_/GATE-ASSIGNMENTS', 'PAGE_/gate-assignments', 'PAGE_/PERSON-STICKERS', 'PAGE_/person-stickers')")
     public ResponseEntity<Person> patchWorker(
             @PathVariable UUID personId,
-            @RequestBody PersonPatchDto patchDto) {
+            @Valid @RequestBody PersonPatchDto patchDto) {
         return ResponseEntity.ok(gateAssignmentService.patchWorker(personId, patchDto));
     }
 
@@ -113,7 +114,7 @@ public class GateAssignmentController {
     @PreAuthorize("hasAnyRole('ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'PAGE_/GATE-ASSIGNMENTS', 'PAGE_/gate-assignments', 'PAGE_/PERSON-STICKERS', 'PAGE_/person-stickers')")
     public ResponseEntity<List<OrgGatePreferenceDto>> updatePreferences(
             @RequestParam UUID shiftId,
-            @RequestBody List<OrgGatePreferenceDto> dtos) {
+            @Valid @RequestBody List<OrgGatePreferenceDto> dtos) {
         return ResponseEntity.ok(gateAssignmentService.updatePreferences(shiftId, dtos));
     }
 
@@ -131,7 +132,7 @@ public class GateAssignmentController {
     // 7. Seller Sticker Management (Unidirectional)
     @PostMapping("/stickers")
     @PreAuthorize("hasAnyRole('ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'PAGE_/GATE-ASSIGNMENTS', 'PAGE_/gate-assignments', 'PAGE_/PERSON-STICKERS', 'PAGE_/person-stickers')")
-    public ResponseEntity<PersonStickerDto> createOrGetSticker(@RequestBody PersonStickerDto dto) {
+    public ResponseEntity<PersonStickerDto> createOrGetSticker(@Valid @RequestBody PersonStickerDto dto) {
         return ResponseEntity.ok(gateAssignmentService.createOrGetSellerSticker(
                 dto.getShiftId(),
                 dto.getPersonId(),

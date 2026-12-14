@@ -10,7 +10,7 @@ spring:
     placeholders:
       db_app_user: ${DB_APP_USER:postgres}
   jpa:
-    show-sql: true
+    show-sql: false
 
 gcp:
   tasks-enabled: false

@@ -42,6 +42,9 @@ public class FlowTracking {
     @Column(name = "gate_id")
     private UUID gateId;
 
+    @Column(name = "landing_zone_id")
+    private UUID landingZoneId;
+
     @Column(name = "created_by", nullable = false, length = 100)
     private String createdBy;
 

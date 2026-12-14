@@ -2,15 +2,19 @@ package com.kahua.assets.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kahua.assets.dto.AssetSearchResponseDto;
-import com.kahua.assets.entity.CashBank;
-import com.kahua.assets.entity.TicketBook;
+import com.kahua.assets.entity.Operation;
 import com.kahua.assets.service.AssetService;
+import com.kahua.assets.service.OperationService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -30,6 +34,9 @@ class AssetControllerTest {
     @Mock
     private AssetService assetService;
 
+    @Mock
+    private OperationService operationService;
+
     @InjectMocks
     private AssetController assetController;
 
@@ -37,8 +44,15 @@ class AssetControllerTest {
 
     @BeforeEach
     void setUp() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("testuser", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
         mockMvc = MockMvcBuilders.standaloneSetup(assetController).build();
         mockOperationId = UUID.randomUUID();
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -57,7 +71,8 @@ class AssetControllerTest {
         dev.setDeviceNumber("DEV-01");
         mockResponse.setDevice(List.of(dev));
 
-        when(assetService.searchAssets(eq(mockOperationId), eq("search_term"))).thenReturn(mockResponse);
+        when(operationService.getOperationById(mockOperationId)).thenReturn(new Operation());
+        when(assetService.searchAssets(eq(mockOperationId), eq("search_term"), eq(null))).thenReturn(mockResponse);
 
         mockMvc.perform(get("/api/assets/{operationId}", mockOperationId)
                 .param("search", "search_term"))
@@ -75,7 +90,8 @@ class AssetControllerTest {
         emptyResponse.setCashBank(List.of());
         emptyResponse.setDevice(List.of());
 
-        when(assetService.searchAssets(eq(mockOperationId), eq(null))).thenReturn(emptyResponse);
+        when(operationService.getOperationById(mockOperationId)).thenReturn(new Operation());
+        when(assetService.searchAssets(eq(mockOperationId), eq(null), eq(null))).thenReturn(emptyResponse);
 
         mockMvc.perform(get("/api/assets/{operationId}", mockOperationId))
                 .andExpect(status().isNoContent());
@@ -91,7 +107,8 @@ class AssetControllerTest {
         dev.setDeviceId("POS-999");
         response.setDevice(List.of(dev));
 
-        when(assetService.searchAssets(eq(mockOperationId), eq("POS-999"))).thenReturn(response);
+        when(operationService.getOperationById(mockOperationId)).thenReturn(new Operation());
+        when(assetService.searchAssets(eq(mockOperationId), eq("POS-999"), eq(null))).thenReturn(response);
 
         mockMvc.perform(get("/api/assets/{operationId}", mockOperationId)
                 .param("search", "POS-999"))

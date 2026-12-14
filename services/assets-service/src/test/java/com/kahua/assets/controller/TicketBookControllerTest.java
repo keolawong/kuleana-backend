@@ -7,6 +7,7 @@ import com.kahua.assets.dto.TicketBookPatchDto;
 import com.kahua.assets.entity.TicketBook;
 import com.kahua.assets.entity.TicketBookHistory;
 import com.kahua.assets.service.TicketBookService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -14,6 +15,9 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -45,6 +49,8 @@ class TicketBookControllerTest {
 
     @BeforeEach
     void setUp() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("testuser", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
         mockMvc = MockMvcBuilders.standaloneSetup(ticketBookController).build();
         objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
@@ -53,6 +59,11 @@ class TicketBookControllerTest {
         mockBook = new TicketBook();
         mockBook.setTicketBookId(mockId);
         mockBook.setScanCode("TB-123");
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -119,7 +130,7 @@ class TicketBookControllerTest {
         history.setStatus("Returned");
         history.setCreatedAt(java.time.Instant.now());
 
-        when(ticketBookService.searchTicketBooks(any(), any(), any(), any(), any(), any(), any(), any(), eq(shiftId), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(ticketBookService.searchTicketBooks(any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(shiftId), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(List.of()); // No active books
 
         when(ticketBookService.getHistoryByShiftId(shiftId)).thenReturn(List.of(history));

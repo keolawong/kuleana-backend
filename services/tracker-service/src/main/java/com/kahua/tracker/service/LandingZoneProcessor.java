@@ -26,29 +26,26 @@ public class LandingZoneProcessor {
     public void processLandingZoneRecord(UUID landingZoneId, int retryCount) {
         log.info("Processing Landing Zone record [{}] (Attempt {})", landingZoneId, retryCount + 1);
 
-        TrackingLandingZone record = landingZoneRepository.findById(landingZoneId)
-                .orElseThrow(() -> new IllegalArgumentException("Landing Zone record not found with ID: " + landingZoneId));
+        String hostname = getHostname();
+        int claimed = landingZoneRepository.claimForProcessing(landingZoneId, hostname, retryCount);
 
-        if ("COMPLETED".equals(record.getStatus())) {
-            log.info("Landing Zone record [{}] is already COMPLETED. Skipping.", landingZoneId);
+        if (claimed == 0) {
+            TrackingLandingZone existing = landingZoneRepository.findById(landingZoneId)
+                    .orElseThrow(() -> new IllegalArgumentException("Landing Zone record not found with ID: " + landingZoneId));
+            log.info("Landing Zone record [{}] could not be claimed (current status: {}). Skipping.",
+                    landingZoneId, existing.getStatus());
             return;
         }
 
-        String hostname = getHostname();
+        TrackingLandingZone record = landingZoneRepository.findById(landingZoneId)
+                .orElseThrow(() -> new IllegalArgumentException("Landing Zone record not found with ID: " + landingZoneId));
 
         try {
-            // Claim the record and track attempt
-            record.setStatus("PROCESSING");
-            record.setClaimedBy(hostname);
-            record.setRetryCount(retryCount);
-            record.setErrorMessage(null);
-            landingZoneRepository.saveAndFlush(record);
-
             // Parse and process
             TrackingStatusRequest request = objectMapper.treeToValue(record.getPayload(), TrackingStatusRequest.class);
 
-            // Process async tracking status
-            trackingService.processTrackingStatusAsync(request, record.getOriginalUser());
+            // Process async tracking status idempotently by landingZoneId
+            trackingService.processTrackingStatusAsync(request, record.getOriginalUser(), landingZoneId);
 
             record.setStatus("COMPLETED");
             record.setErrorMessage(null);

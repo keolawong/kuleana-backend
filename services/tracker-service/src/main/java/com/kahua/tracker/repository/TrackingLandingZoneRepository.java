@@ -4,9 +4,11 @@ import com.kahua.tracker.entity.TrackingLandingZone;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -14,6 +16,10 @@ import java.util.UUID;
 
 @Repository
 public interface TrackingLandingZoneRepository extends JpaRepository<TrackingLandingZone, UUID> {
+    @Modifying
+    @Transactional
+    @Query("UPDATE TrackingLandingZone t SET t.status = 'PROCESSING', t.claimedBy = :claimedBy, t.retryCount = :retryCount, t.errorMessage = null, t.updatedAt = CURRENT_TIMESTAMP WHERE t.id = :id AND t.status IN ('LANDED', 'PROCESSING')")
+    int claimForProcessing(@Param("id") UUID id, @Param("claimedBy") String claimedBy, @Param("retryCount") int retryCount);
     Page<TrackingLandingZone> findByStatus(String status, Pageable pageable);
     List<TrackingLandingZone> findByStatus(String status);
     List<TrackingLandingZone> findAllByOrderByCreatedAtDesc();

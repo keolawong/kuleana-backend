@@ -18,6 +18,7 @@ import com.kahua.assets.repository.TicketBookRepository;
 import com.kahua.assets.repository.TicketBookSpecification;
 import com.kahua.assets.repository.PersonRepository;
 import com.kahua.assets.repository.PersonStickerRepository;
+import com.kahua.assets.security.AssetTenantUtil;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.jpa.domain.Specification;
@@ -83,7 +84,12 @@ public class TicketBookService {
             ticketBook.setPerson(resolvePerson(targetPersonId));
         }
 
-        String currentUser = "System";
+        AssetTenantUtil.requireOrgAccess(AssetTenantUtil.resolveOrgId(ticketBook.getOperation(), ticketBook.getShift(), ticketBook.getGate()));
+        if (ticketBook.getPerson() != null) {
+            AssetTenantUtil.requirePersonAccess(ticketBook.getPerson());
+        }
+
+        String currentUser = AssetTenantUtil.resolveCurrentUsername();
         ticketBook.setCreatedBy(currentUser);
 
         TicketBook saved = ticketBookRepository.save(ticketBook);
@@ -124,7 +130,7 @@ public class TicketBookService {
             }
         }
 
-        String currentUser = "System";
+        String currentUser = AssetTenantUtil.resolveCurrentUsername();
         List<TicketBook> ticketBooks = dtos.stream().map(dto -> {
             TicketBook ticketBook = new TicketBook();
             ticketBook.setScanCode(dto.getScanCode());
@@ -166,6 +172,11 @@ public class TicketBookService {
                 ticketBook.setPerson(person);
             }
 
+            AssetTenantUtil.requireOrgAccess(AssetTenantUtil.resolveOrgId(ticketBook.getOperation(), ticketBook.getShift(), ticketBook.getGate()));
+            if (ticketBook.getPerson() != null) {
+                AssetTenantUtil.requirePersonAccess(ticketBook.getPerson());
+            }
+
             ticketBook.setCreatedBy(currentUser);
             return ticketBook;
         }).collect(Collectors.toList());
@@ -177,12 +188,14 @@ public class TicketBookService {
 
     @Transactional
     public List<TicketBook> splitTicketBooks(List<UUID> ticketBookIds) {
-        String currentUser = "System";
+        AssetTenantUtil.requireAuthentication();
+        String currentUser = AssetTenantUtil.resolveCurrentUsername();
         List<TicketBook> result = new java.util.ArrayList<>();
 
         for (UUID ticketBookId : ticketBookIds) {
             TicketBook oldTicketBook = ticketBookRepository.findById(ticketBookId)
                     .orElseThrow(() -> new EntityNotFoundException("TicketBook not found with id: " + ticketBookId));
+            AssetTenantUtil.requireTicketBookAccess(oldTicketBook);
 
             if (oldTicketBook.getNextTicket() == null || 
                 oldTicketBook.getNextTicket() > oldTicketBook.getEndNum() || 
@@ -220,6 +233,7 @@ public class TicketBookService {
     public TicketBook updateTicketBook(UUID ticketBookId, TicketBookPatchDto dto) {
         TicketBook ticketBook = ticketBookRepository.findById(ticketBookId)
                 .orElseThrow(() -> new EntityNotFoundException("TicketBook not found with id: " + ticketBookId));
+        AssetTenantUtil.requireTicketBookAccess(ticketBook);
 
         if (dto.isDirty("scanCode")) ticketBook.setScanCode(dto.getScanCode());
         if (dto.isDirty("startNum")) {
@@ -253,6 +267,7 @@ public class TicketBookService {
             } else {
                 Operation operation = operationRepository.findById(dto.getOperationId())
                         .orElseThrow(() -> new EntityNotFoundException("Operation not found with id: " + dto.getOperationId()));
+                AssetTenantUtil.requireOperationAccess(operation);
                 ticketBook.setOperation(operation);
             }
         }
@@ -263,6 +278,7 @@ public class TicketBookService {
             } else {
                 Shift shift = shiftRepository.findById(dto.getShiftId())
                         .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + dto.getShiftId()));
+                AssetTenantUtil.requireShiftAccess(shift);
                 ticketBook.setShift(shift);
             }
         }
@@ -273,6 +289,7 @@ public class TicketBookService {
             } else {
                 Gate gate = gateRepository.findById(dto.getGateId())
                         .orElseThrow(() -> new EntityNotFoundException("Gate not found with id: " + dto.getGateId()));
+                AssetTenantUtil.requireGateAccess(gate);
                 ticketBook.setGate(gate);
             }
         }
@@ -281,13 +298,15 @@ public class TicketBookService {
             if (dto.getPersonStickerId() == null) {
                 ticketBook.setPerson(null);
             } else {
-                ticketBook.setPerson(resolvePerson(dto.getPersonStickerId()));
+                Person person = resolvePerson(dto.getPersonStickerId());
+                AssetTenantUtil.requirePersonAccess(person);
+                ticketBook.setPerson(person);
             }
         }
 
         validateSplitCascade(ticketBook, dto);
 
-        String currentUser = "System";
+        String currentUser = AssetTenantUtil.resolveCurrentUsername();
         ticketBook.setUpdatedBy(currentUser);
 
         TicketBook saved = ticketBookRepository.save(ticketBook);
@@ -413,6 +432,14 @@ public class TicketBookService {
 
     @Transactional(readOnly = true)
     public Integer getMaxTicketsSoldMetrics(UUID excludeOperationId, String shiftName, String gateName) {
+        if (excludeOperationId != null) {
+            operationRepository.findById(excludeOperationId).ifPresentOrElse(
+                    AssetTenantUtil::requireOperationAccess,
+                    AssetTenantUtil::requireAuthentication
+            );
+        } else {
+            AssetTenantUtil.requireAuthentication();
+        }
         MaxTicketsSoldProjection projection = ticketBookRepository.findMaxTicketsSoldByMetrics(excludeOperationId, shiftName, gateName);
         return (projection != null && projection.getMaxTicketsSold() != null) ? projection.getMaxTicketsSold() : 0;
     }
@@ -438,6 +465,12 @@ public class TicketBookService {
 
     @Transactional(readOnly = true)
     public List<TicketBookHistory> getHistoryByShiftId(UUID shiftId) {
+        if (shiftId != null) {
+            shiftRepository.findById(shiftId).ifPresentOrElse(
+                    AssetTenantUtil::requireShiftAccess,
+                    AssetTenantUtil::requireAuthentication
+            );
+        }
         return ticketBookHistoryRepository.findByShift_ShiftId(shiftId);
     }
 

@@ -6,6 +6,7 @@ import com.kahua.assets.dto.PersonDto;
 import com.kahua.assets.dto.PersonPatchDto;
 import com.kahua.assets.entity.Person;
 import com.kahua.assets.service.PersonService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -13,6 +14,9 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -43,6 +47,8 @@ class PersonControllerTest {
 
     @BeforeEach
     void setUp() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("testuser", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
         mockMvc = MockMvcBuilders.standaloneSetup(personController).build();
         objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
@@ -52,6 +58,11 @@ class PersonControllerTest {
         mockPerson.setPersonId(mockId);
         mockPerson.setFirstName("John");
         mockPerson.setLastName("Doe");
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -74,6 +85,7 @@ class PersonControllerTest {
     void updatePerson_shouldReturn200() throws Exception {
         PersonPatchDto patch = new PersonPatchDto();
         
+        when(personService.getPersonById(mockId)).thenReturn(mockPerson);
         when(personService.updatePerson(eq(mockId), any(PersonPatchDto.class))).thenReturn(mockPerson);
 
         mockMvc.perform(patch("/api/persons/{id}", mockId)
@@ -85,7 +97,7 @@ class PersonControllerTest {
 
     @Test
     void getPeople_shouldReturn200() throws Exception {
-        when(personService.searchPersons(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(personService.searchPersons(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(List.of(mockPerson));
 
         mockMvc.perform(get("/api/persons")
@@ -96,7 +108,7 @@ class PersonControllerTest {
 
     @Test
     void getPeople_shouldReturn204IfEmpty() throws Exception {
-        when(personService.searchPersons(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(personService.searchPersons(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(List.of());
 
         mockMvc.perform(get("/api/persons"))

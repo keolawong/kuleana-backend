@@ -80,11 +80,13 @@ public class UiApiEndpointsIntegrationTest {
                 .apply(springSecurity())
                 .build();
 
+        UUID testOrgId = UUID.fromString("b0000000-0000-0000-0000-000000000002");
         long now = System.currentTimeMillis();
         Key key = Keys.hmacShaKeyFor("your-256-bit-secret-your-256-bit-secret".getBytes());
         validToken = "Bearer " + Jwts.builder()
                 .setSubject("test-admin")
                 .claim("roles", "ADMIN,ASSET-READ,ASSET-WRITE,ASSET-IT,EDITOR,VIEWER,PAGE_/GATE-ASSIGNMENTS,PAGE_/PERSON-STICKERS,PAGE_/INVENTORY,PAGE_/DEPLOY,PAGE_/RECONCILE,PAGE_/ADMIN")
+                .claim("orgIds", testOrgId.toString())
                 .setIssuedAt(new Date(now))
                 .setExpiration(new Date(now + 3600000))
                 .signWith(key, SignatureAlgorithm.HS256)
@@ -95,6 +97,7 @@ public class UiApiEndpointsIntegrationTest {
         if (operations.isEmpty()) {
             Operation op = new Operation();
             op.setName("Test Operation");
+            op.setOrgId(testOrgId);
             op.setIsActive(true);
             seededOperation = operationRepository.save(op);
         } else {
@@ -116,6 +119,7 @@ public class UiApiEndpointsIntegrationTest {
         if (gates.isEmpty()) {
             Gate g = new Gate();
             g.setName("North Gate");
+            g.setOperation(seededOperation);
             g.setIsActive(true);
             seededGate = gateRepository.save(g);
         } else {
@@ -125,6 +129,7 @@ public class UiApiEndpointsIntegrationTest {
         List<Person> persons = personRepository.findAll();
         if (persons.isEmpty()) {
             Person p = new Person();
+            p.setOrgId(testOrgId);
             p.setFirstName("Jane");
             p.setLastName("Doe");
             p.setShift(seededShift);

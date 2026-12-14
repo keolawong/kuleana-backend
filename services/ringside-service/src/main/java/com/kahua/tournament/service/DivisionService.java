@@ -55,6 +55,68 @@ public class DivisionService {
         List<Person> unmatchedCompetitors
     ) {}
 
+    public record MatchingContext(
+        LocalDate cutoffDate,
+        Set<UUID> excludedCoachPersonIds,
+        Map<UUID, String> genderLabelsById,
+        Map<UUID, String> rankLabelsById,
+        Map<UUID, Set<UUID>> rankGroupCache
+    ) {}
+
+    @Transactional(readOnly = true)
+    public MatchingContext buildMatchingContext(UUID orgId, UUID tournamentId) {
+        Tournament tournament = tournamentId != null
+            ? tournamentRepository.findByIdAndOrgId(tournamentId, orgId).orElse(null)
+            : null;
+        LocalDate cutoffDate = resolveAgeCutoffDate(tournament);
+        Set<UUID> excludedCoachPersonIds = tournamentId != null
+            ? resolveCoachOnlyPersonIds(tournamentId, orgId)
+            : Set.of();
+        Map<UUID, String> genderLabelsById = loadCollectionItemLabels(orgId);
+        Map<UUID, String> rankLabelsById = loadRankLabels(orgId);
+        return new MatchingContext(cutoffDate, excludedCoachPersonIds, genderLabelsById, rankLabelsById, new HashMap<>());
+    }
+
+    @Transactional(readOnly = true)
+    public List<Person> loadEligibleModuleCandidates(UUID orgId, TournamentModule module, Set<UUID> excludedCoachPersonIds) {
+        List<UUID> registeredPersonIds = moduleCompetitorRepository
+            .findByModuleIdAndOrgIdAndIsActiveTrue(module.getId(), orgId)
+            .stream()
+            .map(ModuleCompetitor::getPersonId)
+            .toList();
+
+        if (registeredPersonIds.isEmpty()) {
+            return List.of();
+        }
+
+        return personRepository.findByIdInAndOrgId(registeredPersonIds, orgId).stream()
+            .filter(Person::isActive)
+            .filter(p -> !excludedCoachPersonIds.contains(p.getId()))
+            .sorted(Comparator.comparing(Person::getLastName, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(Person::getFirstName, String.CASE_INSENSITIVE_ORDER))
+            .toList();
+    }
+
+    public List<Person> matchCandidatesForDivision(
+        UUID orgId,
+        Division division,
+        List<Person> candidates,
+        MatchingContext ctx
+    ) {
+        if (candidates.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> allowedRankIds = division.getRankGroupId() == null
+            ? Set.of()
+            : ctx.rankGroupCache().computeIfAbsent(
+                division.getRankGroupId(),
+                rgId -> loadAllowedRankIds(rgId, orgId)
+            );
+        return candidates.stream()
+            .filter(p -> matchesDivision(p, division, allowedRankIds, ctx.genderLabelsById(), ctx.rankLabelsById(), ctx.cutoffDate()))
+            .toList();
+    }
+
     @Transactional(readOnly = true)
     public List<Person> getCompetitorsForDivision(UUID orgId, UUID divisionId) {
         Division division = divisionRepository.findByIdAndOrgId(divisionId, orgId)
@@ -73,7 +135,8 @@ public class DivisionService {
         TournamentModule module = moduleRepository.findByIdAndOrgId(moduleId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Module not found"));
 
-        List<Person> candidates = loadEligibleModuleCandidates(orgId, module);
+        MatchingContext ctx = buildMatchingContext(orgId, module.getTournamentId());
+        List<Person> candidates = loadEligibleModuleCandidates(orgId, module, ctx.excludedCoachPersonIds());
         List<Division> divisions = divisionRepository.findByModuleIdAndOrgIdAndIsActiveTrueOrderByNameAsc(moduleId, orgId);
 
         if (candidates.isEmpty()) {
@@ -83,27 +146,18 @@ public class DivisionService {
             return new EventCoverageSummary(moduleId, 0, 0, 0, emptyCounts, List.of());
         }
 
-        Tournament tournament = tournamentRepository.findByIdAndOrgId(module.getTournamentId(), orgId).orElse(null);
-        LocalDate cutoffDate = resolveAgeCutoffDate(tournament);
-        Map<UUID, String> genderLabelsById = loadCollectionItemLabels(orgId);
-        Map<UUID, String> rankLabelsById = loadRankLabels(orgId);
-
         Set<UUID> matchedPersonIds = new HashSet<>();
         List<DivisionCountDto> divisionCounts = new ArrayList<>();
 
         for (Division div : divisions) {
-            Set<UUID> allowedRankIds = loadAllowedRankIds(div.getRankGroupId(), orgId);
-            int count = 0;
-            for (Person p : candidates) {
-                if (matchesDivision(p, div, allowedRankIds, genderLabelsById, rankLabelsById, cutoffDate)) {
-                    count++;
-                    matchedPersonIds.add(p.getId());
-                }
+            List<Person> matched = matchCandidatesForDivision(orgId, div, candidates, ctx);
+            for (Person p : matched) {
+                matchedPersonIds.add(p.getId());
             }
             divisionCounts.add(new DivisionCountDto(
                 div.getId(),
                 div.getDisplayName() != null ? div.getDisplayName() : div.getName(),
-                count
+                matched.size()
             ));
         }
 
@@ -125,20 +179,9 @@ public class DivisionService {
         TournamentModule module = moduleRepository.findByIdAndOrgId(moduleId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Module not found"));
 
-        List<Person> candidates = loadEligibleModuleCandidates(orgId, module);
-        if (candidates.isEmpty()) {
-            return List.of();
-        }
-
-        Tournament tournament = tournamentRepository.findByIdAndOrgId(module.getTournamentId(), orgId).orElse(null);
-        LocalDate cutoffDate = resolveAgeCutoffDate(tournament);
-        Set<UUID> allowedRankIds = loadAllowedRankIds(division.getRankGroupId(), orgId);
-        Map<UUID, String> genderLabelsById = loadCollectionItemLabels(orgId);
-        Map<UUID, String> rankLabelsById = loadRankLabels(orgId);
-
-        return candidates.stream()
-            .filter(p -> matchesDivision(p, division, allowedRankIds, genderLabelsById, rankLabelsById, cutoffDate))
-            .toList();
+        MatchingContext ctx = buildMatchingContext(orgId, module.getTournamentId());
+        List<Person> candidates = loadEligibleModuleCandidates(orgId, module, ctx.excludedCoachPersonIds());
+        return matchCandidatesForDivision(orgId, division, candidates, ctx);
     }
 
     public boolean matchesDivision(
@@ -252,23 +295,7 @@ public class DivisionService {
     }
 
     private List<Person> loadEligibleModuleCandidates(UUID orgId, TournamentModule module) {
-        Set<UUID> excludedCoachPersonIds = resolveCoachOnlyPersonIds(module.getTournamentId(), orgId);
-        List<UUID> registeredPersonIds = moduleCompetitorRepository
-            .findByModuleIdAndOrgIdAndIsActiveTrue(module.getId(), orgId)
-            .stream()
-            .map(ModuleCompetitor::getPersonId)
-            .toList();
-
-        if (registeredPersonIds.isEmpty()) {
-            return List.of();
-        }
-
-        return personRepository.findByIdInAndOrgId(registeredPersonIds, orgId).stream()
-            .filter(Person::isActive)
-            .filter(p -> !excludedCoachPersonIds.contains(p.getId()))
-            .sorted(Comparator.comparing(Person::getLastName, String.CASE_INSENSITIVE_ORDER)
-                .thenComparing(Person::getFirstName, String.CASE_INSENSITIVE_ORDER))
-            .toList();
+        return loadEligibleModuleCandidates(orgId, module, resolveCoachOnlyPersonIds(module.getTournamentId(), orgId));
     }
 
     private Set<UUID> loadAllowedRankIds(UUID rankGroupId, UUID orgId) {

@@ -28,23 +28,26 @@ public class RingsideTournamentSyncAdapter {
     @Value("${kahua.ringside.base-url:http://localhost:8085}")
     private String ringsideBaseUrl;
 
-    @Value("${security.internal-task-api-key:default-internal-key-change-me}")
+    @Value("${security.internal-task-api-key}")
     private String internalApiKey;
 
     public void syncSubmission(RegistrationOutbox outbox) {
         RegistrationSubmission submission = submissionRepository.findById(outbox.getSubmissionId())
                 .orElseThrow(() -> new IllegalStateException("Submission not found for outbox: " + outbox.getSubmissionId()));
+        syncSubmissionEntity(submission, outbox.getEventType());
+    }
 
+    public boolean syncSubmissionEntity(RegistrationSubmission submission, String eventType) {
         RegistrationForm form = submission.getForm();
         if (form == null) {
-            return;
+            return false;
         }
         FormMode formMode = form.getFormMode();
         boolean isTournamentLinked = formMode == FormMode.COMPETITION_CATEGORIES
                 || formMode == FormMode.HYBRID
                 || form.getTournamentId() != null;
         if (!isTournamentLinked) {
-            return;
+            return false;
         }
 
         boolean isCancelled = submission.getStatus() == SubmissionStatus.CANCELLED
@@ -54,7 +57,7 @@ public class RingsideTournamentSyncAdapter {
             if (submission.getStatus() != SubmissionStatus.SUBMITTED) {
                 log.info("Skipping ringside sync for submission {} (status={})",
                         submission.getId(), submission.getStatus());
-                return;
+                return false;
             }
             List<SignedAgreement> signedAgreements = signedAgreementRepository.findBySubmissionId(submission.getId());
             EsignAgreementService.WaiverSummary waiverSummary =
@@ -63,7 +66,7 @@ public class RingsideTournamentSyncAdapter {
             if (!"SIGNED".equalsIgnoreCase(waiverStatus) && !"NOT_APPLICABLE".equalsIgnoreCase(waiverStatus)) {
                 log.info("Skipping ringside sync for submission {} until waiver is verified (waiverStatus={})",
                         submission.getId(), waiverStatus);
-                return;
+                return false;
             }
         }
 
@@ -130,7 +133,7 @@ public class RingsideTournamentSyncAdapter {
         payload.put("tournamentId", form.getTournamentId());
         payload.put("operationId", form.getExternalEventId());
         payload.put("submissionId", submission.getId());
-        payload.put("eventType", isCancelled ? "SUBMISSION_CANCELLED" : outbox.getEventType());
+        payload.put("eventType", isCancelled ? "SUBMISSION_CANCELLED" : (eventType != null ? eventType : "SUBMISSION_CONFIRMED"));
         payload.put("status", submission.getStatus().name());
         payload.put("waiverVerified", !isCancelled);
         payload.put("firstName", firstName);
@@ -160,6 +163,7 @@ public class RingsideTournamentSyncAdapter {
 
         log.info("Synced submission {} ({} selections, cancelled={}) to ringside-service",
                 submission.getId(), selectionPayloads.size(), isCancelled);
+        return true;
     }
 
     private static String textField(JsonNode node, String key) {

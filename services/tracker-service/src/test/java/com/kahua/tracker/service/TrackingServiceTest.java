@@ -446,4 +446,29 @@ class TrackingServiceTest {
         verify(flowRepository, times(1)).findByFlowNameAndApplicationId("CachedFlow", app.getId());
         verify(flowStepRepository, times(1)).findByStepNameAndFlowId("CachedStep", flow.getId());
     }
+
+    @Test
+    void processTrackingStatusAsync_shouldReturnExistingTracking_whenLandingZoneIdAlreadyProcessed() {
+        UUID lzId = UUID.randomUUID();
+        UUID trackingId = UUID.randomUUID();
+        FlowTracking existing = FlowTracking.builder()
+                .id(trackingId)
+                .landingZoneId(lzId)
+                .status("COMPLETED")
+                .build();
+
+        when(flowTrackingRepository.findByLandingZoneId(lzId)).thenReturn(Optional.of(existing));
+        when(flowStepTrackingRepository.findByFlowTrackingIdIn(List.of(trackingId))).thenReturn(List.of());
+
+        TrackingStatusRequest req = new TrackingStatusRequest();
+        req.setApplicationName("Kahua Asset");
+        req.setFlowName("Asset-Action");
+
+        TrackingStatusResponse response = trackingService.processTrackingStatusAsync(req, "testuser", lzId);
+
+        assertThat(response.getId()).isEqualTo(trackingId);
+        assertThat(response.getStatus()).isEqualTo("COMPLETED");
+        verifyNoInteractions(applicationRepository);
+        verify(flowTrackingRepository, never()).save(any());
+    }
 }

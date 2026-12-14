@@ -32,6 +32,16 @@ public class IntakeIntegrationController {
         return ResponseEntity.ok(intakeIntegrationService.syncIntakeEvents(orgId, tournamentId));
     }
 
+    @PostMapping("/{tournamentId}/sync-intake-registrations")
+    public ResponseEntity<Map<String, Object>> syncIntakeRegistrations(
+        @PathVariable UUID tournamentId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(intakeIntegrationService.syncIntakeRegistrations(orgId, tournamentId));
+    }
+
     @GetMapping("/{tournamentId}/unmatched-competitors")
     public ResponseEntity<List<PendingRosterChange>> getUnmatchedCompetitors(
         @PathVariable UUID tournamentId,

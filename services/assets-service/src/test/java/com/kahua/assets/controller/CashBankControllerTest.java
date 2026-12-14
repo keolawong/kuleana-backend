@@ -7,6 +7,7 @@ import com.kahua.assets.dto.CashBankPatchDto;
 import com.kahua.assets.entity.CashBank;
 import com.kahua.assets.entity.CashBankHistory;
 import com.kahua.assets.service.CashBankService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -14,6 +15,9 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -45,6 +49,8 @@ class CashBankControllerTest {
 
     @BeforeEach
     void setUp() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("testuser", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
         mockMvc = MockMvcBuilders.standaloneSetup(cashBankController).build();
         objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
@@ -53,6 +59,11 @@ class CashBankControllerTest {
         mockBank = new CashBank();
         mockBank.setCashBankId(mockId);
         mockBank.setBankName("Main Vault");
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -86,7 +97,7 @@ class CashBankControllerTest {
 
     @Test
     void getCashBanks_shouldReturn200() throws Exception {
-        when(cashBankService.searchCashBanks(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(cashBankService.searchCashBanks(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(List.of(mockBank));
 
         mockMvc.perform(get("/api/cash-banks")
@@ -105,7 +116,7 @@ class CashBankControllerTest {
         history.setStatus("Returned");
         history.setCreatedAt(java.time.Instant.now());
 
-        when(cashBankService.searchCashBanks(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(shiftId), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(cashBankService.searchCashBanks(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(shiftId), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(List.of()); // No active banks
 
         when(cashBankService.getHistoryByShiftId(shiftId)).thenReturn(List.of(history));

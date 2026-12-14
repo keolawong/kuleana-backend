@@ -2,7 +2,10 @@ package com.kahua.registration.controller;
 
 import com.kahua.registration.entity.*;
 import com.kahua.registration.repository.*;
+import com.kahua.registration.service.RingsideTournamentSyncAdapter;
+import com.kuleanasystems.security.InternalApiKeyValidator;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -15,6 +18,7 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/internal/registration")
 @RequiredArgsConstructor
+@Slf4j
 public class InternalTournamentExportController {
 
     private final RegistrationFormRepository formRepository;
@@ -23,6 +27,7 @@ public class InternalTournamentExportController {
     private final RegistrationOptionRepository optionRepository;
     private final RegistrationSubmissionRepository submissionRepository;
     private final RegistrationSubmissionSelectionRepository selectionRepository;
+    private final RingsideTournamentSyncAdapter ringsideTournamentSyncAdapter;
 
     @Value("${security.internal-task-api-key}")
     private String internalApiKey;
@@ -63,7 +68,7 @@ public class InternalTournamentExportController {
         @PathVariable UUID formId,
         @RequestHeader("X-Internal-Api-Key") String apiKey
     ) {
-        if (internalApiKey == null || !internalApiKey.equals(apiKey)) {
+        if (!InternalApiKeyValidator.isValid(internalApiKey, apiKey)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid internal API key");
         }
 
@@ -212,9 +217,89 @@ public class InternalTournamentExportController {
         ));
     }
 
+    public record ReplayRingsideSyncRequest(
+        UUID orgId,
+        UUID tournamentId,
+        UUID formId,
+        String operationId
+    ) {}
+
+    public record ReplayRingsideSyncSummary(
+        int formsScanned,
+        int submissionsScanned,
+        int syncedCount,
+        int skippedCount,
+        int failedCount
+    ) {}
+
+    @PostMapping("/replay-ringside-sync")
+    public ResponseEntity<ReplayRingsideSyncSummary> replayRingsideSync(
+        @RequestHeader(value = "X-Internal-Api-Key", required = false) String apiKey,
+        @RequestHeader(value = "X-Internal-Task-Key", required = false) String taskKey,
+        @RequestBody ReplayRingsideSyncRequest req
+    ) {
+        validateInternalKey(apiKey, taskKey);
+        if (req == null || req.orgId() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "orgId is required");
+        }
+
+        Map<UUID, RegistrationForm> matchedForms = new LinkedHashMap<>();
+        if (req.formId() != null) {
+            formRepository.findById(req.formId())
+                .filter(f -> req.orgId().equals(f.getOrgId()))
+                .ifPresent(f -> matchedForms.put(f.getId(), f));
+        }
+        if (req.tournamentId() != null) {
+            for (RegistrationForm f : formRepository.findByOrgIdAndTournamentId(req.orgId(), req.tournamentId())) {
+                matchedForms.putIfAbsent(f.getId(), f);
+            }
+        }
+        if (req.operationId() != null && !req.operationId().isBlank()) {
+            for (RegistrationForm f : formRepository.findByOrgIdAndExternalEventIdOrderByCreatedAtUtcDesc(
+                req.orgId(), req.operationId().trim())) {
+                matchedForms.putIfAbsent(f.getId(), f);
+            }
+        }
+
+        int submissionsScanned = 0;
+        int syncedCount = 0;
+        int skippedCount = 0;
+        int failedCount = 0;
+
+        for (RegistrationForm form : matchedForms.values()) {
+            if (Boolean.FALSE.equals(form.getIsActive())) {
+                continue;
+            }
+            List<RegistrationSubmission> submissions = submissionRepository
+                .findByFormIdAndStatusIn(form.getId(), List.of(SubmissionStatus.SUBMITTED));
+            for (RegistrationSubmission sub : submissions) {
+                submissionsScanned++;
+                try {
+                    boolean synced = ringsideTournamentSyncAdapter.syncSubmissionEntity(sub, "SUBMISSION_BACKFILL");
+                    if (synced) {
+                        syncedCount++;
+                    } else {
+                        skippedCount++;
+                    }
+                } catch (Exception ex) {
+                    failedCount++;
+                    log.warn("Failed to backfill submission {} to ringside: {}", sub.getId(), ex.getMessage());
+                }
+            }
+        }
+
+        return ResponseEntity.ok(new ReplayRingsideSyncSummary(
+            matchedForms.size(),
+            submissionsScanned,
+            syncedCount,
+            skippedCount,
+            failedCount
+        ));
+    }
+
     private void validateInternalKey(String apiKey, String taskKey) {
         String provided = apiKey != null && !apiKey.isBlank() ? apiKey : taskKey;
-        if (internalApiKey == null || !internalApiKey.equals(provided)) {
+        if (!InternalApiKeyValidator.isValid(internalApiKey, provided)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid internal API key");
         }
     }
