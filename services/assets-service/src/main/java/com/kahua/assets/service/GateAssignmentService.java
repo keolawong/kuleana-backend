@@ -15,6 +15,7 @@ import com.kahua.assets.repository.PersonRepository;
 import com.kahua.assets.repository.PersonStickerRepository;
 import com.kahua.assets.repository.ShiftGateRequirementRepository;
 import com.kahua.assets.repository.ShiftRepository;
+import com.kahua.assets.security.AssetTenantUtil;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -54,6 +55,17 @@ public class GateAssignmentService {
     private static final Pattern NAME_WHITELIST = Pattern.compile("^[A-Za-z\\s\\-\\'.]+$");
     private static final Set<String> PRIMARY_GATE_NAMES = Set.of("20", "32", "12");
 
+    private void verifyShiftAccess(UUID shiftId) {
+        if (shiftId != null) {
+            shiftRepository.findById(shiftId).ifPresentOrElse(
+                    AssetTenantUtil::requireShiftAccess,
+                    AssetTenantUtil::requireAuthentication
+            );
+        } else {
+            AssetTenantUtil.requireAuthentication();
+        }
+    }
+
     // ==========================================
     // 1. Requirements / Quota Management
     // ==========================================
@@ -62,6 +74,7 @@ public class GateAssignmentService {
     public List<ShiftGateRequirementDto> getRequirements(UUID shiftId) {
         Shift shift = shiftRepository.findById(shiftId)
                 .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + shiftId));
+        AssetTenantUtil.requireShiftAccess(shift);
 
         List<ShiftGateRequirement> existing = requirementRepository.findByShift_ShiftId(shiftId);
         Map<String, ShiftGateRequirement> existingMap = new LinkedHashMap<>();
@@ -112,6 +125,7 @@ public class GateAssignmentService {
     public List<ShiftGateRequirementDto> updateRequirements(UUID shiftId, List<ShiftGateRequirementDto> dtos) {
         Shift shift = shiftRepository.findById(shiftId)
                 .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + shiftId));
+        AssetTenantUtil.requireShiftAccess(shift);
 
         List<ShiftGateRequirementDto> results = new ArrayList<>();
         for (ShiftGateRequirementDto dto : dtos) {
@@ -149,6 +163,7 @@ public class GateAssignmentService {
     public List<ShiftGateRequirementDto> applyTemplate(UUID shiftId, String templateName) {
         Shift shift = shiftRepository.findById(shiftId)
                 .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + shiftId));
+        AssetTenantUtil.requireShiftAccess(shift);
 
         String mode = templateName != null ? templateName.trim().toUpperCase() : "BUSY";
         List<GatePresetQuota> customPresets = gatePresetQuotaRepository.findByPresetTypeIgnoreCase(mode);
@@ -188,6 +203,7 @@ public class GateAssignmentService {
 
     @Transactional(readOnly = true)
     public List<GatePresetQuotaDto> getPresetQuotas(String presetType) {
+        AssetTenantUtil.requireAuthentication();
         String type = presetType != null ? presetType.trim().toUpperCase() : "BUSY";
         List<GatePresetQuota> quotas = gatePresetQuotaRepository.findByPresetTypeIgnoreCase(type);
         if (quotas.isEmpty()) {
@@ -250,6 +266,7 @@ public class GateAssignmentService {
 
     @Transactional
     public List<GatePresetQuotaDto> updatePresetQuotas(String presetType, List<GatePresetQuotaDto> dtos) {
+        AssetTenantUtil.requireAuthentication();
         String type = presetType != null ? presetType.trim().toUpperCase() : "BUSY";
         List<GatePresetQuotaDto> results = new ArrayList<>();
         for (GatePresetQuotaDto dto : dtos) {
@@ -373,6 +390,7 @@ public class GateAssignmentService {
 
     @Transactional(readOnly = true)
     public List<Person> getWorkers(UUID shiftId) {
+        verifyShiftAccess(shiftId);
         return personRepository.findByShift_ShiftId(shiftId).stream()
                 .sorted(Comparator.comparing((Person p) -> p.getGate() != null ? (p.getGate().getDisplayOrder() != null ? p.getGate().getDisplayOrder() : 999) : 9999)
                         .thenComparing((Person p) -> "Ticket Seller".equalsIgnoreCase(normalizeJobRole(p.getJobRole())) ? 0 : 1)
@@ -382,6 +400,7 @@ public class GateAssignmentService {
     }
 
     public List<PersonBulkWorkerDto> parseWorkersFile(MultipartFile file) {
+        AssetTenantUtil.requireAuthentication();
         String filename = file.getOriginalFilename() != null ? file.getOriginalFilename().toLowerCase() : "";
         try {
             if (filename.endsWith(".xlsx") || filename.endsWith(".xls")) {
@@ -497,6 +516,7 @@ public class GateAssignmentService {
     public List<Person> bulkUploadWorkers(UUID shiftId, List<PersonBulkWorkerDto> workerDtos) {
         Shift shift = shiftRepository.findById(shiftId)
                 .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + shiftId));
+        AssetTenantUtil.requireShiftAccess(shift);
 
         Map<String, Gate> gateMap = gateRepository.findAll().stream()
                 .collect(Collectors.toMap(g -> g.getName().toLowerCase().trim(), g -> g, (a, b) -> a));
@@ -554,6 +574,10 @@ public class GateAssignmentService {
 
     @Transactional
     public Person patchWorker(UUID personId, PersonPatchDto patchDto) {
+        personRepository.findById(personId).ifPresentOrElse(
+                AssetTenantUtil::requirePersonAccess,
+                AssetTenantUtil::requireAuthentication
+        );
         return personService.updatePerson(personId, patchDto);
     }
 
@@ -563,6 +587,7 @@ public class GateAssignmentService {
 
     @Transactional(readOnly = true)
     public List<OrgGatePreferenceDto> getPreferences(UUID shiftId) {
+        verifyShiftAccess(shiftId);
         return preferenceRepository.findByShift_ShiftId(shiftId).stream()
                 .map(p -> OrgGatePreferenceDto.builder()
                         .preferenceId(p.getPreferenceId())
@@ -580,6 +605,7 @@ public class GateAssignmentService {
     public List<OrgGatePreferenceDto> updatePreferences(UUID shiftId, List<OrgGatePreferenceDto> dtos) {
         Shift shift = shiftRepository.findById(shiftId)
                 .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + shiftId));
+        AssetTenantUtil.requireShiftAccess(shift);
 
         preferenceRepository.deleteByShift_ShiftId(shiftId);
         preferenceRepository.flush();
@@ -627,6 +653,7 @@ public class GateAssignmentService {
     public List<Person> assignGates(UUID shiftId) {
         Shift shift = shiftRepository.findById(shiftId)
                 .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + shiftId));
+        AssetTenantUtil.requireShiftAccess(shift);
 
         List<Person> activeWorkers = personRepository.findByShift_ShiftIdAndIsActiveTrue(shiftId);
         if (activeWorkers.isEmpty()) {
@@ -1213,6 +1240,8 @@ public class GateAssignmentService {
                 .orElseThrow(() -> new EntityNotFoundException("Person not found with id: " + personId));
         Shift shift = shiftRepository.findById(shiftId)
                 .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + shiftId));
+        AssetTenantUtil.requireShiftAccess(shift);
+        AssetTenantUtil.requirePersonAccess(person);
 
         String normalizedRole = normalizeJobRole(person.getJobRole());
         if (!"Ticket Seller".equalsIgnoreCase(normalizedRole)) {
@@ -1248,8 +1277,9 @@ public class GateAssignmentService {
 
     @Transactional(readOnly = true)
     public List<PersonStickerDto> getSessionStickers(UUID shiftId) {
-        shiftRepository.findById(shiftId)
+        Shift shift = shiftRepository.findById(shiftId)
                 .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + shiftId));
+        AssetTenantUtil.requireShiftAccess(shift);
         return personStickerRepository.findByShift_ShiftId(shiftId).stream()
                 .map(this::toPersonStickerDto)
                 .collect(Collectors.toList());
@@ -1257,8 +1287,9 @@ public class GateAssignmentService {
 
     @Transactional
     public List<PersonStickerDto> generateMissingSellerStickers(UUID shiftId) {
-        shiftRepository.findById(shiftId)
+        Shift shift = shiftRepository.findById(shiftId)
                 .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + shiftId));
+        AssetTenantUtil.requireShiftAccess(shift);
 
         List<Person> sellers = personRepository.findByShift_ShiftIdAndIsActiveTrue(shiftId).stream()
                 .filter(p -> "Ticket Seller".equalsIgnoreCase(normalizeJobRole(p.getJobRole())))
@@ -1289,6 +1320,7 @@ public class GateAssignmentService {
 
     @Transactional(readOnly = true)
     public GateAssignmentSummaryDto getSummary(UUID shiftId) {
+        verifyShiftAccess(shiftId);
         List<Person> workers = personRepository.findByShift_ShiftIdAndIsActiveTrue(shiftId);
         List<ShiftGateRequirement> reqs = requirementRepository.findByShift_ShiftId(shiftId);
 
@@ -1447,6 +1479,7 @@ public class GateAssignmentService {
     public byte[] exportAssignmentsExcel(UUID shiftId) {
         Shift shift = shiftRepository.findById(shiftId)
                 .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + shiftId));
+        AssetTenantUtil.requireShiftAccess(shift);
 
         List<Person> workers = personRepository.findByShift_ShiftId(shiftId).stream()
                 .sorted(Comparator.comparing((Person p) -> p.getGate() != null ? (p.getGate().getDisplayOrder() != null ? p.getGate().getDisplayOrder() : 999) : 9999)

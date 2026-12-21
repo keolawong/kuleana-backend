@@ -47,6 +47,8 @@ public class RegistrationFormService {
     private final RegistrationFeeRepository feeRepository;
     private final RegistrationMerchandiseRepository merchandiseRepository;
     private final RegistrationTaxConfigRepository taxConfigRepository;
+    private final RegistrationSubmissionRepository submissionRepository;
+    private final IntakeTrackingService trackingService;
     private final ObjectMapper objectMapper;
 
     @Transactional(readOnly = true)
@@ -94,6 +96,7 @@ public class RegistrationFormService {
                     .detailsHtml(form.getDetailsHtml())
                     .formMode(form.getFormMode())
                     .externalEventId(form.getExternalEventId())
+                    .tournamentId(form.getTournamentId())
                     .eventTimezone(form.getEventTimezone())
                     .goLiveAtUtc(form.getGoLiveAtUtc())
                     .isActive(form.getIsActive())
@@ -142,6 +145,7 @@ public class RegistrationFormService {
                     .detailsHtml(form.getDetailsHtml())
                     .formMode(form.getFormMode())
                     .externalEventId(form.getExternalEventId())
+                    .tournamentId(form.getTournamentId())
                     .eventTimezone(form.getEventTimezone())
                     .goLiveAtUtc(form.getGoLiveAtUtc())
                     .isActive(form.getIsActive())
@@ -235,6 +239,7 @@ public class RegistrationFormService {
                 .detailsHtml(form.getDetailsHtml())
                 .formMode(form.getFormMode())
                 .externalEventId(form.getExternalEventId())
+                .tournamentId(form.getTournamentId())
                 .eventTimezone(form.getEventTimezone())
                 .goLiveAtUtc(form.getGoLiveAtUtc())
                 .isActive(form.getIsActive())
@@ -278,6 +283,9 @@ public class RegistrationFormService {
             form.setFormMode(req.getFormMode());
         }
         form.setExternalEventId(req.getExternalEventId().trim());
+        if (req.getTournamentId() != null) {
+            form.setTournamentId(req.getTournamentId());
+        }
         if (req.getEventTimezone() != null && !req.getEventTimezone().isBlank()) {
             form.setEventTimezone(req.getEventTimezone().trim());
         }
@@ -286,7 +294,10 @@ public class RegistrationFormService {
             form.setIsActive(req.getIsActive());
         }
 
-        return formRepository.save(form);
+        RegistrationForm saved = formRepository.save(form);
+        trackingService.recordAdminEvent(orgId, saved.getId(), null, "form.basics_updated",
+                "FORM", saved.getId().toString(), null, null, null);
+        return saved;
     }
 
     @Transactional
@@ -302,6 +313,7 @@ public class RegistrationFormService {
                 .detailsHtml(HtmlSanitizer.sanitize(req.getDetailsHtml()))
                 .formMode(req.getFormMode())
                 .externalEventId(req.getExternalEventId().trim())
+                .tournamentId(req.getTournamentId())
                 .eventTimezone(req.getEventTimezone() != null && !req.getEventTimezone().isBlank() ? req.getEventTimezone() : "America/Denver")
                 .goLiveAtUtc(req.getGoLiveAtUtc())
                 .isActive(req.getIsActive() != null ? req.getIsActive() : true)
@@ -318,6 +330,9 @@ public class RegistrationFormService {
                 .cutoffWindowsJson(objectMapper.createArrayNode())
                 .build();
         versionRepository.save(draft);
+
+        trackingService.recordAdminEvent(orgId, saved.getId(), draft.getId(), "form.created",
+                "FORM", saved.getId().toString(), null, null, null);
 
         return saved;
     }
@@ -366,6 +381,11 @@ public class RegistrationFormService {
         jobRepository.deleteByFormVersionId(savedDraft.getId());
         saveJobsAndOptionsForVersion(savedDraft, req.getJobs(), req.getOptions());
 
+        ObjectNode meta = objectMapper.createObjectNode();
+        meta.put("version", savedVersion.getVersion());
+        trackingService.recordAdminEvent(orgId, form.getId(), savedVersion.getId(), "form.version_stamped",
+                "FORM_VERSION", savedVersion.getId().toString(), null, null, meta);
+
         return savedVersion;
     }
 
@@ -375,6 +395,15 @@ public class RegistrationFormService {
                 .orElseThrow(() -> new EntityNotFoundException("Form not found: " + formId));
         if (!form.getOrgId().equals(orgId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Form belongs to another organization");
+        }
+
+        if (req.getExpectedUpdatedAtUtc() != null && form.getUpdatedAtUtc() != null) {
+            long skewMillis = Math.abs(java.time.Duration.between(req.getExpectedUpdatedAtUtc(), form.getUpdatedAtUtc()).toMillis());
+            if (skewMillis > 1000L) {
+                throw new FormConcurrencyConflictException(
+                        "Form was modified by another session",
+                        form.getUpdatedAtUtc());
+            }
         }
 
         if (req.getTitle() != null && !req.getTitle().isBlank()) {
@@ -392,6 +421,9 @@ public class RegistrationFormService {
         if (req.getExternalEventId() != null && !req.getExternalEventId().isBlank()) {
             form.setExternalEventId(req.getExternalEventId().trim());
         }
+        if (req.getTournamentId() != null) {
+            form.setTournamentId(req.getTournamentId());
+        }
         if (req.getEventTimezone() != null && !req.getEventTimezone().isBlank()) {
             form.setEventTimezone(req.getEventTimezone().trim());
         }
@@ -404,6 +436,10 @@ public class RegistrationFormService {
         if (form.getFormMode() == FormMode.COMPETITION_CATEGORIES) {
             boolean hasRanksInput = req.getRanks() != null;
             boolean hasCategoriesInput = req.getRankCategories() != null;
+            if (hasCategoriesInput && !hasRanksInput && req.getRankCategories().isEmpty()) {
+                throw new IllegalArgumentException(
+                        "Tournament must include at least one rank category with at least one rank.");
+            }
             if (hasRanksInput || hasCategoriesInput) {
                 List<String> rawRanks = hasRanksInput ? req.getRanks() : form.getRanksJson();
                 List<RankCategoryDto> rawCategories = hasCategoriesInput ? req.getRankCategories() : form.getRankCategoriesJson();
@@ -415,6 +451,8 @@ public class RegistrationFormService {
                 } else if (form.getRankCategoriesJson() != null && !form.getRankCategoriesJson().isEmpty()) {
                     form.setRankCategoriesJson(
                             validateAndNormalizeTournamentRankCategories(form.getRankCategoriesJson(), normalizedRanks));
+                } else {
+                    form.setRankCategoriesJson(List.of());
                 }
             } else if (Boolean.TRUE.equals(req.getPublish())) {
                 List<String> normalizedRanks = validateAndNormalizeTournamentRanks(
@@ -437,10 +475,14 @@ public class RegistrationFormService {
                 || req.getConfigJson() != null || req.getCutoffWindowsJson() != null
                 || req.getJobs() != null || req.getOptions() != null;
 
+        RegistrationFormVersion trackedVersion = null;
+        Integer publishedVersionNum = null;
+        boolean didPublish = false;
         if (hasContent) {
             conditionalLogicEvaluator.validateRoleVisibilityGuardrails(req.getSchemaJson(), req.getLogicRulesJson());
         validateRoleAssignments(req.getSchemaJson());
             if (Boolean.TRUE.equals(req.getPublish())) {
+                didPublish = true;
                 // Publish new official version
                 int nextVersion = versionRepository.findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(formId, 0)
                         .map(v -> v.getVersion() + 1)
@@ -455,6 +497,8 @@ public class RegistrationFormService {
                         .cutoffWindowsJson(req.getCutoffWindowsJson() != null ? req.getCutoffWindowsJson() : objectMapper.createArrayNode())
                         .build();
                 RegistrationFormVersion savedVersion = versionRepository.save(version);
+                trackedVersion = savedVersion;
+                publishedVersionNum = savedVersion.getVersion();
                 RegistrationFormVersion draft = versionRepository.findByFormIdAndVersion(formId, 0).orElse(null);
                 Map<UUID, RegistrationSubOperation> clonedSubOpMap = draft != null
                         ? clonePayStructureFromVersion(draft, savedVersion)
@@ -492,6 +536,7 @@ public class RegistrationFormService {
                     if (req.getCutoffWindowsJson() != null) draft.setCutoffWindowsJson(req.getCutoffWindowsJson());
                 }
                 RegistrationFormVersion savedDraft = versionRepository.save(draft);
+                trackedVersion = savedDraft;
 
                 if (req.getJobs() != null || req.getOptions() != null) {
                     optionRepository.deleteByFormVersionId(savedDraft.getId());
@@ -499,6 +544,17 @@ public class RegistrationFormService {
                     saveJobsAndOptionsForVersion(savedDraft, req.getJobs(), req.getOptions());
                 }
             }
+        }
+
+        ObjectNode saveMeta = objectMapper.createObjectNode();
+        if (didPublish && publishedVersionNum != null) {
+            saveMeta.put("version", publishedVersionNum);
+            trackingService.recordAdminEvent(orgId, form.getId(), trackedVersion != null ? trackedVersion.getId() : null,
+                    "form.published", "FORM", form.getId().toString(), null, null, saveMeta);
+        } else {
+            saveMeta.put("autosave", Boolean.TRUE.equals(req.getAutosave()));
+            trackingService.recordAdminEvent(orgId, form.getId(), trackedVersion != null ? trackedVersion.getId() : null,
+                    "form.draft_saved", "FORM", form.getId().toString(), null, null, saveMeta);
         }
 
         return getAdminFormDetail(orgId, formId);
@@ -600,6 +656,8 @@ public class RegistrationFormService {
         TournamentRankLadder tournamentLadder = isTournamentMode
                 ? buildTournamentRankLadder(version.getForm().getRanksJson(), version.getForm().getRankCategoriesJson())
                 : null;
+        boolean enforceTournamentRanks = isTournamentMode && tournamentLadder != null
+                && (!tournamentLadder.orderedRanks().isEmpty() || !tournamentLadder.orderedCategories().isEmpty());
         Map<UUID, RegistrationJob> jobByInputId = new HashMap<>();
         List<RegistrationOption> optionsToSave = new ArrayList<>();
 
@@ -614,7 +672,7 @@ public class RegistrationFormService {
                 List<RankCategoryDto> normalizedCategories;
                 List<String> normalizedRanks;
                 List<String> normalizedRankClasses;
-                if (isTournamentMode) {
+                if (enforceTournamentRanks) {
                     String rawMode = jobDto.getRankSelectionMode();
                     rankSelectionMode = (rawMode == null || rawMode.isBlank())
                             ? "CATEGORIES"
@@ -768,6 +826,14 @@ public class RegistrationFormService {
                     }
                 }
                 RegistrationSubOperation jobSubOp = resolveSubOpForVersion(jobDto.getSubOperationId(), subOpOverrides);
+                String resolvedJobRef = jobDto.getExternalJobRef() != null && !jobDto.getExternalJobRef().isBlank()
+                        ? jobDto.getExternalJobRef().trim()
+                        : (jobDto.getId() != null
+                                ? jobRepository.findById(jobDto.getId())
+                                        .map(RegistrationJob::getExternalJobRef)
+                                        .filter(ref -> ref != null && !ref.isBlank())
+                                        .orElseGet(() -> UUID.randomUUID().toString())
+                                : UUID.randomUUID().toString());
                 RegistrationJob savedJob = jobRepository.save(RegistrationJob.builder()
                         .formVersion(version)
                         .subOperation(jobSubOp)
@@ -776,7 +842,7 @@ public class RegistrationFormService {
                         .location(jobDto.getLocation())
                         .requirements(jobDto.getRequirements())
                         .sortOrder(jobDto.getSortOrder() != null ? jobDto.getSortOrder() : i)
-                        .externalJobRef(jobDto.getExternalJobRef())
+                        .externalJobRef(resolvedJobRef)
                         .minAge(jobDto.getMinAge())
                         .maxAge(jobDto.getMaxAge())
                         .rankSelectionMode(rankSelectionMode)
@@ -790,7 +856,7 @@ public class RegistrationFormService {
                 if (jobDto.getShifts() != null && !jobDto.getShifts().isEmpty()) {
                     for (int j = 0; j < jobDto.getShifts().size(); j++) {
                         AdminOptionCreateRequestDto childDto = jobDto.getShifts().get(j);
-                        if (isTournamentMode) {
+                        if (enforceTournamentRanks) {
                             validateDivisionAgainstEvent(
                                     jobDto.getTitle(),
                                     rankSelectionMode,
@@ -1244,7 +1310,7 @@ public class RegistrationFormService {
             }
         }
         if (byLower.isEmpty()) {
-            throw new IllegalArgumentException("Tournament must include at least one rank.");
+            return List.of();
         }
         return List.copyOf(byLower.values());
     }
@@ -1253,6 +1319,9 @@ public class RegistrationFormService {
             List<RankCategoryDto> raw,
             List<String> tournamentRanks) {
         if (raw == null || raw.isEmpty()) {
+            if (tournamentRanks == null || tournamentRanks.isEmpty()) {
+                return List.of();
+            }
             throw new IllegalArgumentException(
                     "Tournament must include at least one rank category with at least one rank.");
         }
@@ -1695,12 +1764,32 @@ public class RegistrationFormService {
 
     @Transactional(readOnly = true)
     public List<RegistrationForm> listFormsByOrg(UUID orgId) {
-        return formRepository.findByOrgIdOrderByCreatedAtUtcDesc(orgId);
+        List<RegistrationForm> forms = formRepository.findByOrgIdOrderByCreatedAtUtcDesc(orgId);
+        populateDashboardMetadata(forms);
+        return forms;
     }
 
     @Transactional(readOnly = true)
     public List<RegistrationForm> listAllForms() {
-        return formRepository.findAllByOrderByCreatedAtUtcDesc();
+        List<RegistrationForm> forms = formRepository.findAllByOrderByCreatedAtUtcDesc();
+        populateDashboardMetadata(forms);
+        return forms;
+    }
+
+    private void populateDashboardMetadata(List<RegistrationForm> forms) {
+        for (RegistrationForm form : forms) {
+            UUID formId = form.getId();
+            if (formId == null) continue;
+            Integer publishedVersion = versionRepository
+                    .findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(formId, 0)
+                    .map(RegistrationFormVersion::getVersion)
+                    .orElse(null);
+            boolean hasDraft = versionRepository.findByFormIdAndVersion(formId, 0).isPresent();
+            long submissionCount = submissionRepository.countByFormId(formId);
+            form.setPublishedVersion(publishedVersion);
+            form.setHasDraft(hasDraft);
+            form.setSubmissionCount(submissionCount);
+        }
     }
 
     @Transactional(readOnly = true)
@@ -1758,6 +1847,7 @@ public class RegistrationFormService {
                 .detailsHtml(form.getDetailsHtml())
                 .formMode(form.getFormMode())
                 .externalEventId(form.getExternalEventId())
+                .tournamentId(form.getTournamentId())
                 .eventTimezone(form.getEventTimezone())
                 .goLiveAtUtc(form.getGoLiveAtUtc())
                 .isActive(form.getIsActive())
@@ -1845,7 +1935,16 @@ public class RegistrationFormService {
                 .requiresResign(Boolean.TRUE.equals(req.getRequiresResign()))
                 .isActive(req.getIsActive() != null ? req.getIsActive() : true)
                 .build();
-        return agreementTemplateRepository.save(template);
+        AgreementTemplate savedTemplate = agreementTemplateRepository.save(template);
+        String eventType = "MEDICAL_RELEASE".equalsIgnoreCase(savedTemplate.getType())
+                ? "medical_release.saved"
+                : "agreement.created";
+        ObjectNode meta = objectMapper.createObjectNode();
+        meta.put("version", savedTemplate.getVersion());
+        meta.put("templateKey", savedTemplate.getTemplateKey());
+        trackingService.recordAdminEvent(orgId, formId, null, eventType,
+                "AGREEMENT", savedTemplate.getId().toString(), null, null, meta);
+        return savedTemplate;
     }
 
     @Transactional(readOnly = true)
@@ -1899,6 +1998,13 @@ public class RegistrationFormService {
                         .accountUserId(req.getAccountUserId())
                         .build());
         quota.setOverrideMaxSubmissions(req.getOverrideMaxSubmissions());
-        return quotaRepository.save(quota);
+        FormAccountQuota savedQuota = quotaRepository.save(quota);
+        ObjectNode meta = objectMapper.createObjectNode();
+        if (savedQuota.getOverrideMaxSubmissions() != null) {
+            meta.put("overrideMaxSubmissions", savedQuota.getOverrideMaxSubmissions());
+        }
+        trackingService.recordAdminEvent(orgId, formId, null, "quota.upserted",
+                "QUOTA", savedQuota.getId().toString(), null, null, meta);
+        return savedQuota;
     }
 }

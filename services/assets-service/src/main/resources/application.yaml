@@ -20,7 +20,7 @@ spring:
     password: ${DB_MIGRATION_PASSWORD}
     schemas: asset
     create-schemas: true
-    validate-on-migrate: false
+    validate-on-migrate: true
     placeholders:
       db_app_user: ${DB_APP_USER:asset_app}
 
@@ -28,7 +28,7 @@ spring:
   jpa:
     hibernate:
       ddl-auto: none
-    show-sql: true
+    show-sql: false
     properties:
       hibernate:
         default_schema: asset
@@ -44,18 +44,18 @@ management:
       enabled: true
   endpoint:
     health:
-      show-details: always
+      show-details: never
   metrics:
     tags:
       application: ${spring.application.name}
   tracing:
     sampling:
-      probability: 1.0
+      probability: ${TRACING_SAMPLING_PROBABILITY:0.0}
   zipkin:
     tracing:
-      endpoint: http://localhost:9411/api/v2/spans
+      endpoint: ${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}
       export:
-        enabled: true
+        enabled: ${ZIPKIN_EXPORT_ENABLED:false}
 
 logging:
   pattern:

@@ -3,6 +3,7 @@ package com.kahua.assets.service;
 import com.kahua.assets.dto.SellerPerformanceDto;
 import com.kahua.assets.entity.*;
 import com.kahua.assets.repository.*;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -51,6 +55,8 @@ public class SellerTrackingServiceTest {
 
     @BeforeEach
     void setUp() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("testuser", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
         operation1 = new Operation();
         operation1.setOperationId(UUID.randomUUID());
         operation1.setName("Test Fiesta");
@@ -82,6 +88,11 @@ public class SellerTrackingServiceTest {
         person2.setFirstName("Bob");
         person2.setLastName("Jones");
         person2.setOrganization(null); // tests null organization fallback
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test

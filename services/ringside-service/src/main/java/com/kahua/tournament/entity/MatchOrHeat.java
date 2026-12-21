@@ -64,6 +64,9 @@ public class MatchOrHeat {
     @Column(name = "match_identifier", length = 50)
     private String matchIdentifier;
 
+    @Column(name = "bracket_section", length = 32)
+    private String bracketSection;
+
     @Column(nullable = false, length = 32)
     @Builder.Default
     private String status = "PENDING";

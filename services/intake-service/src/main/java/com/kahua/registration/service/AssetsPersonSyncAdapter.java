@@ -29,7 +29,7 @@ public class AssetsPersonSyncAdapter {
     @Value("${kahua.assets.base-url:http://localhost:8081}")
     private String assetsBaseUrl;
 
-    @Value("${security.internal-task-api-key:default-internal-key-change-me}")
+    @Value("${security.internal-task-api-key}")
     private String internalApiKey;
 
     public void syncSubmission(RegistrationOutbox outbox) {

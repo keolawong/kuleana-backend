@@ -3,7 +3,9 @@ package com.kuleanasystems.auth.service;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
@@ -23,12 +25,19 @@ public class CaptchaVerificationService {
     @Value("${security.captcha.turnstile.enabled:true}")
     private boolean enabled;
 
+    private final Environment environment;
     private final RestClient restClient;
 
-    public CaptchaVerificationService() {
-        this.restClient = RestClient.builder()
+    @Autowired
+    public CaptchaVerificationService(Environment environment) {
+        this(environment, RestClient.builder()
                 .baseUrl("https://challenges.cloudflare.com")
-                .build();
+                .build());
+    }
+
+    CaptchaVerificationService(Environment environment, RestClient restClient) {
+        this.environment = environment;
+        this.restClient = restClient;
     }
 
     public boolean verifyCaptcha(String token, String remoteIp) {
@@ -37,20 +46,25 @@ public class CaptchaVerificationService {
             return true;
         }
 
-        // Allow mock token for local / automated testing
-        if ("mock-turnstile-token".equalsIgnoreCase(token) || "mock-token-local-dev".equalsIgnoreCase(token)) {
-            log.info("Mock captcha token accepted for testing environment");
-            return true;
-        }
-
         if (!StringUtils.hasText(token)) {
             log.warn("Missing captcha token for verification");
             return false;
         }
 
+        // Mock tokens are strictly gated behind local/test Spring profiles
+        if (isMockToken(token)) {
+            if (isLocalOrTestProfile()) {
+                log.info("Mock captcha token accepted for local/test profile");
+                return true;
+            }
+            log.warn("Rejected mock captcha token outside local/test Spring profiles");
+            return false;
+        }
+
+        // Fail closed when enabled with a blank/missing secret key
         if (!StringUtils.hasText(secretKey)) {
-            log.warn("Turnstile secret key is not configured. Allowing token verification by default in development mode.");
-            return true;
+            log.error("Turnstile captcha is enabled but secret-key is not configured; failing closed");
+            return false;
         }
 
         try {
@@ -80,6 +94,22 @@ public class CaptchaVerificationService {
             // Fail-closed for security integrity
             return false;
         }
+    }
+
+    private boolean isMockToken(String token) {
+        return "mock-turnstile-token".equalsIgnoreCase(token) || "mock-token-local-dev".equalsIgnoreCase(token);
+    }
+
+    private boolean isLocalOrTestProfile() {
+        if (environment == null) {
+            return false;
+        }
+        for (String profile : environment.getActiveProfiles()) {
+            if ("local".equalsIgnoreCase(profile) || "test".equalsIgnoreCase(profile)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Data

@@ -17,6 +17,7 @@ import com.kahua.assets.repository.OperationRepository;
 import com.kahua.assets.repository.ShiftRepository;
 import com.kahua.assets.repository.PersonRepository;
 import com.kahua.assets.repository.PersonStickerRepository;
+import com.kahua.assets.security.AssetTenantUtil;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.jpa.domain.Specification;
@@ -88,7 +89,12 @@ public class CashBankService {
             cashBank.setPerson(resolvePerson(targetPersonId));
         }
 
-        String currentUser = "System";
+        AssetTenantUtil.requireOrgAccess(AssetTenantUtil.resolveOrgId(cashBank.getOperation(), cashBank.getShift(), cashBank.getGate()));
+        if (cashBank.getPerson() != null) {
+            AssetTenantUtil.requirePersonAccess(cashBank.getPerson());
+        }
+
+        String currentUser = AssetTenantUtil.resolveCurrentUsername();
         cashBank.setCreatedBy(currentUser);
 
         CashBank saved = cashBankRepository.save(cashBank);
@@ -129,7 +135,7 @@ public class CashBankService {
             }
         }
 
-        String currentUser = "System";
+        String currentUser = AssetTenantUtil.resolveCurrentUsername();
         List<CashBank> cashBanks = dtos.stream().map(dto -> {
             CashBank cashBank = new CashBank();
             cashBank.setBankName(dto.getBankName());
@@ -175,6 +181,10 @@ public class CashBankService {
                 }
                 cashBank.setPerson(person);
             }
+            AssetTenantUtil.requireOrgAccess(AssetTenantUtil.resolveOrgId(cashBank.getOperation(), cashBank.getShift(), cashBank.getGate()));
+            if (cashBank.getPerson() != null) {
+                AssetTenantUtil.requirePersonAccess(cashBank.getPerson());
+            }
             cashBank.setCreatedBy(currentUser);
             return cashBank;
         }).collect(Collectors.toList());
@@ -188,6 +198,7 @@ public class CashBankService {
     public CashBank updateCashBank(UUID cashBankId, CashBankPatchDto dto) {
         CashBank cashBank = cashBankRepository.findById(cashBankId)
                 .orElseThrow(() -> new EntityNotFoundException("CashBank not found with id: " + cashBankId));
+        AssetTenantUtil.requireCashBankAccess(cashBank);
 
         if (dto.isDirty("bankName") || dto.isDirty("startingAmount")) {
             if (cashBank.getStatus() != null && cashBank.getStatus().equalsIgnoreCase("ASSIGNED")) {
@@ -230,6 +241,7 @@ public class CashBankService {
             } else {
                 Operation operation = operationRepository.findById(dto.getOperationId())
                         .orElseThrow(() -> new EntityNotFoundException("Operation not found with id: " + dto.getOperationId()));
+                AssetTenantUtil.requireOperationAccess(operation);
                 cashBank.setOperation(operation);
             }
         }
@@ -240,6 +252,7 @@ public class CashBankService {
             } else {
                 Shift shift = shiftRepository.findById(dto.getShiftId())
                         .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + dto.getShiftId()));
+                AssetTenantUtil.requireShiftAccess(shift);
                 cashBank.setShift(shift);
             }
         }
@@ -250,6 +263,7 @@ public class CashBankService {
             } else {
                 Gate gate = gateRepository.findById(dto.getGateId())
                         .orElseThrow(() -> new EntityNotFoundException("Gate not found with id: " + dto.getGateId()));
+                AssetTenantUtil.requireGateAccess(gate);
                 cashBank.setGate(gate);
             }
         }
@@ -258,11 +272,13 @@ public class CashBankService {
             if (dto.getPersonStickerId() == null) {
                 cashBank.setPerson(null);
             } else {
-                cashBank.setPerson(resolvePerson(dto.getPersonStickerId()));
+                Person person = resolvePerson(dto.getPersonStickerId());
+                AssetTenantUtil.requirePersonAccess(person);
+                cashBank.setPerson(person);
             }
         }
 
-        String currentUser = "System";
+        String currentUser = AssetTenantUtil.resolveCurrentUsername();
         cashBank.setUpdatedBy(currentUser);
 
         CashBank saved = cashBankRepository.save(cashBank);
@@ -324,6 +340,12 @@ public class CashBankService {
 
     @Transactional(readOnly = true)
     public List<CashBankHistory> getHistoryByShiftId(UUID shiftId) {
+        if (shiftId != null) {
+            shiftRepository.findById(shiftId).ifPresentOrElse(
+                    AssetTenantUtil::requireShiftAccess,
+                    AssetTenantUtil::requireAuthentication
+            );
+        }
         return cashBankHistoryRepository.findByShift_ShiftId(shiftId);
     }
 

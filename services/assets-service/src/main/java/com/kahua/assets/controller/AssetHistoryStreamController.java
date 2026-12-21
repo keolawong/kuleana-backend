@@ -26,8 +26,10 @@ public class AssetHistoryStreamController {
     }
 
     @GetMapping(value = "/search")
-    public java.util.List<com.kahua.assets.dto.AssetSearchDto> searchAssetsForHistory(@RequestParam String search) {
-        return assetHistoryStreamingService.searchAssetsForHistory(search);
+    public java.util.List<com.kahua.assets.dto.AssetSearchDto> searchAssetsForHistory(
+            @org.springframework.web.bind.annotation.RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+            @RequestParam String search) {
+        return assetHistoryStreamingService.searchAssetsForHistory(search, orgIdHeader);
     }
 
     @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -35,6 +37,7 @@ public class AssetHistoryStreamController {
                                          @RequestParam String assetType,
                                          @RequestParam(required = false) String token,
                                          HttpServletRequest request) {
+        assetHistoryStreamingService.verifyAssetAccess(assetId, assetType);
         SseEmitter emitter = new SseEmitter(180_000L);
 
         // Resolve token from param, Authorization header, or cookie

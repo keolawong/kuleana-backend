@@ -66,21 +66,32 @@ public class UserController {
                 .and(UserSpecification.hasUsername(username));
 
         List<User> users = userRepository.findAll(spec);
+        List<UUID> candidateUserIds = users.stream().map(User::getId).collect(Collectors.toList());
+
+        List<UserRole> allRoles = candidateUserIds.isEmpty() ? List.of() : userRoleRepository.findByUserIdIn(candidateUserIds);
+        Map<UUID, List<UserRole>> rolesByUserId = allRoles.stream()
+                .collect(Collectors.groupingBy(UserRole::getUserId));
+
+        List<UserApplication> allApps = candidateUserIds.isEmpty() ? List.of() : userApplicationRepository.findByUserIdIn(candidateUserIds);
+        Map<UUID, List<UserApplication>> appsByUserId = allApps.stream()
+                .collect(Collectors.groupingBy(UserApplication::getUserId));
 
         boolean isSuper = adminScopeService != null && adminScopeService.isSuperAdmin(authentication);
         List<String> scopes = adminScopeService != null ? adminScopeService.getAdminScopes(authentication) : List.of();
 
         if (!isSuper && !scopes.isEmpty()) {
-            List<UserApplication> scopedApps = userApplicationRepository.findAll().stream()
-                    .filter(ua -> scopes.contains(ua.getAppName().toLowerCase()) && "active".equalsIgnoreCase(ua.getStatus()))
-                    .collect(Collectors.toList());
-            Set<UUID> allowedUserIds = new HashSet<>(scopedApps.stream().map(UserApplication::getUserId).collect(Collectors.toSet()));
-
-            List<UserRole> allRolesList = userRoleRepository.findAll();
-            for (UserRole ur : allRolesList) {
+            Set<UUID> allowedUserIds = new HashSet<>();
+            for (UserApplication ua : allApps) {
+                if (ua.getAppName() != null
+                        && scopes.contains(ua.getAppName().toLowerCase())
+                        && "active".equalsIgnoreCase(ua.getStatus())) {
+                    allowedUserIds.add(ua.getUserId());
+                }
+            }
+            for (UserRole ur : allRoles) {
                 if (ur.getRole() != null) {
                     String rName = ur.getRole().getName() != null ? ur.getRole().getName().toLowerCase() : "";
-                    boolean matches = scopes.stream().anyMatch(s -> rName.startsWith(s));
+                    boolean matches = scopes.stream().anyMatch(rName::startsWith);
                     if (matches) {
                         allowedUserIds.add(ur.getUserId());
                     }
@@ -88,15 +99,6 @@ public class UserController {
             }
             users = users.stream().filter(u -> allowedUserIds.contains(u.getId())).collect(Collectors.toList());
         }
-
-        List<UUID> userIds = users.stream().map(User::getId).collect(Collectors.toList());
-        List<UserRole> allRoles = userIds.isEmpty() ? List.of() : userRoleRepository.findByUserIdIn(userIds);
-        Map<UUID, List<UserRole>> rolesByUserId = allRoles.stream()
-                .collect(Collectors.groupingBy(UserRole::getUserId));
-
-        List<UserApplication> allApps = userIds.isEmpty() ? List.of() : userApplicationRepository.findByUserIdIn(userIds);
-        Map<UUID, List<UserApplication>> appsByUserId = allApps.stream()
-                .collect(Collectors.groupingBy(UserApplication::getUserId));
 
         List<UserResponse> response = users.stream()
                 .map(user -> mapToUserResponse(
@@ -139,25 +141,33 @@ public class UserController {
         }
 
         userApplicationRepository.deleteByUserId(userId);
+        userApplicationRepository.flush();
 
         List<UserApplication> newApps = new ArrayList<>(preservedApps);
         List<String> rolesToAssign = new ArrayList<>();
 
         if (!isSuper) {
             List<UserRole> existingRoles = userRoleRepository.findByUserId(userId);
+            Set<UUID> existingRoleIds = existingRoles.stream().map(UserRole::getRoleId).collect(Collectors.toSet());
+            Map<UUID, Role> roleById = existingRoleIds.isEmpty()
+                    ? Collections.emptyMap()
+                    : roleRepository.findAllById(existingRoleIds).stream()
+                            .collect(Collectors.toMap(Role::getId, r -> r));
+
             for (UserRole ur : existingRoles) {
-                roleRepository.findById(ur.getRoleId()).ifPresent(r -> {
+                Role r = roleById.get(ur.getRoleId());
+                if (r != null) {
                     String app = r.getAppName();
                     if (app != null && !scopes.contains(app.toLowerCase())) {
                         rolesToAssign.add(r.getName());
                     } else if (app == null) {
                         String name = r.getName().toLowerCase();
-                        boolean isMyScope = scopes.stream().anyMatch(s -> name.startsWith(s));
+                        boolean isMyScope = scopes.stream().anyMatch(name::startsWith);
                         if (!isMyScope && !name.contains("admin") && !name.contains("superadmin")) {
                             rolesToAssign.add(r.getName());
                         }
                     }
-                });
+                }
             }
         }
 
@@ -218,15 +228,18 @@ public class UserController {
         }
 
         userRoleRepository.deleteByUserId(userId);
+        userRoleRepository.flush();
+        List<String> distinctRoleNames = rolesToAssign.stream().distinct().toList();
         List<UserRole> newRoles = new ArrayList<>();
-        for (String rName : rolesToAssign.stream().distinct().toList()) {
-            roleRepository.findByName(rName).ifPresent(r -> {
+        if (!distinctRoleNames.isEmpty()) {
+            List<Role> matchedRoles = roleRepository.findByNameIn(distinctRoleNames);
+            for (Role r : matchedRoles) {
                 newRoles.add(UserRole.builder()
                         .userId(userId)
                         .roleId(r.getId())
                         .status("active")
                         .build());
-            });
+            }
         }
         if (!newRoles.isEmpty()) {
             userRoleRepository.saveAll(newRoles);
@@ -259,24 +272,42 @@ public class UserController {
         List<UserRole> existingRoles = userRoleRepository.findByUserId(userId);
         List<UserRole> preservedRoles = new ArrayList<>();
 
+        Set<UUID> allReferencedRoleIds = new HashSet<>();
+        existingRoles.forEach(ur -> allReferencedRoleIds.add(ur.getRoleId()));
+        if (request.getRoles() != null) {
+            request.getRoles().forEach(ra -> {
+                if (ra.getRoleId() != null) {
+                    allReferencedRoleIds.add(ra.getRoleId());
+                }
+            });
+        }
+        Map<UUID, Role> roleMap = allReferencedRoleIds.isEmpty()
+                ? Collections.emptyMap()
+                : roleRepository.findAllById(allReferencedRoleIds).stream()
+                        .collect(Collectors.toMap(Role::getId, r -> r));
+
         if (!isSuper) {
             for (UserRole ur : existingRoles) {
-                roleRepository.findById(ur.getRoleId()).ifPresent(r -> {
+                Role r = roleMap.get(ur.getRoleId());
+                if (r != null) {
                     String app = r.getAppName();
                     if (app != null && !scopes.contains(app.toLowerCase())) {
                         preservedRoles.add(ur);
                     }
-                });
+                }
             }
         }
 
         userRoleRepository.deleteByUserId(userId);
+        userRoleRepository.flush();
 
         List<UserRole> newRoles = new ArrayList<>(preservedRoles);
         if (request.getRoles() != null && !request.getRoles().isEmpty()) {
             for (var roleAssignment : request.getRoles()) {
-                Role role = roleRepository.findById(roleAssignment.getRoleId())
-                        .orElseThrow(() -> new IllegalArgumentException("Role not found: " + roleAssignment.getRoleId()));
+                Role role = roleMap.get(roleAssignment.getRoleId());
+                if (role == null) {
+                    throw new IllegalArgumentException("Role not found: " + roleAssignment.getRoleId());
+                }
 
                 if (!isSuper) {
                     if (role.getAppName() != null && !scopes.contains(role.getAppName().toLowerCase())) {
@@ -402,10 +433,6 @@ public class UserController {
                 if (rName.equals("admin") || rName.equals("superadmin") || rName.equals("owner")) inferred.add("admin");
                 if (rName.startsWith("asset")) inferred.add("assets");
                 if (rName.equals("viewer") || rName.equals("editor") || rName.equals("owner")) inferred.add("tracker");
-            }
-            if ("keolawong".equalsIgnoreCase(user.getUsername())) {
-                inferred.add("admin");
-                inferred.add("assets");
             }
             activeAppNames = new ArrayList<>(inferred);
 

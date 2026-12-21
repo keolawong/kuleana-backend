@@ -8,6 +8,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.time.OffsetDateTime;
+import java.util.UUID;
 
 @Data
 @Builder
@@ -25,6 +26,8 @@ public class AdminFormUpdateRequestDto {
 
     @NotBlank(message = "An event or operation must be selected")
     private String externalEventId;
+
+    private UUID tournamentId;
 
     private String eventTimezone;
 

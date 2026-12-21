@@ -3,6 +3,8 @@ package com.kahua.tournament.controller;
 import com.kahua.tournament.dto.ScoreDtos.*;
 import com.kahua.tournament.entity.*;
 import com.kahua.tournament.repository.*;
+import com.kahua.tournament.service.BracketService;
+import com.kahua.tournament.service.EffectiveRulesResolver;
 import com.kahua.tournament.service.TournamentSseService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
@@ -10,6 +12,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -23,12 +26,15 @@ public class PublicTournamentController {
 
     private final TournamentRepository tournamentRepository;
     private final RingRepository ringRepository;
+    private final DivisionRepository divisionRepository;
     private final DivisionRunRepository divisionRunRepository;
     private final EventConfigRepository eventConfigRepository;
     private final CompetitorEntryRepository competitorEntryRepository;
     private final MatchOrHeatRepository matchOrHeatRepository;
     private final ScoreEventRepository scoreEventRepository;
     private final BracketResultRepository bracketResultRepository;
+    private final BracketService bracketService;
+    private final EffectiveRulesResolver effectiveRulesResolver;
     private final TournamentSseService sseService;
     private final tools.jackson.databind.ObjectMapper objectMapper;
 
@@ -121,17 +127,80 @@ public class PublicTournamentController {
         List<PublicCompetitorDto> comps = competitorEntryRepository.findByDivisionRunIdOrderBySeedAsc(divisionRunId)
             .stream().map(this::toPublicCompetitor).toList();
         List<PublicMatchSummaryDto> matches = matchOrHeatRepository
-            .findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(divisionRunId)
+            .findByDivisionRunIdOrderByMatchOrderAscRoundNumberAscPositionInRoundAsc(divisionRunId)
             .stream().map(this::toPublicMatch).toList();
-        return ResponseEntity.ok(Map.of(
-            "bracketId", bracket.getId(),
-            "name", bracket.getDisplayName() != null ? bracket.getDisplayName() : bracket.getName(),
-            "status", bracket.getStatus(),
-            "bracketType", bracket.getBracketType(),
-            "exhibition", bracket.isExhibition(),
-            "competitors", comps,
-            "matches", matches
-        ));
+
+        Map<String, Object> rich = new LinkedHashMap<>(
+            bracketService.buildRichDivisionPayload(bracket.getOrgId(), bracket, true)
+        );
+        rich.put("bracketId", bracket.getId());
+        rich.put("name", bracket.getDisplayName() != null ? bracket.getDisplayName() : bracket.getName());
+        rich.put("status", bracket.getStatus());
+        rich.put("bracketType", bracket.getBracketType());
+        rich.put("exhibition", bracket.isExhibition());
+        rich.put("competitors", comps);
+        rich.put("matches", matches);
+        return ResponseEntity.ok(rich);
+    }
+
+    @GetMapping({
+        "/{tournamentId}/brackets/{divisionRunId}/standings",
+        "/{tournamentId}/divisions/{divisionRunId}/standings"
+    })
+    public ResponseEntity<Map<String, Object>> getPublicStandings(
+        @PathVariable UUID tournamentId,
+        @PathVariable UUID divisionRunId
+    ) {
+        DivisionRun bracket = divisionRunRepository.findById(divisionRunId)
+            .filter(b -> b.getTournamentId().equals(tournamentId) && b.isActive())
+            .orElseThrow(() -> new IllegalArgumentException("Bracket not found"));
+        return ResponseEntity.ok(bracketService.computeGroupStandingsInternal(bracket.getOrgId(), bracket, true));
+    }
+
+    @GetMapping("/{tournamentId}/rings/{ringId}/scoreboard")
+    public ResponseEntity<Map<String, Object>> getPublicRingScoreboard(
+        @PathVariable UUID tournamentId,
+        @PathVariable UUID ringId
+    ) {
+        Tournament tournament = tournamentRepository.findById(tournamentId)
+            .orElseThrow(() -> new IllegalArgumentException("Tournament not found"));
+        Ring ring = ringRepository.findById(ringId)
+            .filter(r -> r.getTournamentId().equals(tournamentId))
+            .orElseThrow(() -> new IllegalArgumentException("Ring not found"));
+        long latestSeq = scoreEventRepository.findMaxSeqNoByTournamentId(tournamentId);
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("tournamentId", tournament.getId());
+        body.put("tournamentName", tournament.getName());
+        body.put("ringId", ring.getId());
+        body.put("ringName", ring.getName());
+        body.put("ringStatus", ring.getStatus());
+        body.put("broadcastBanner", tournament.getSettingsJson() != null && tournament.getSettingsJson().has("broadcastBanner")
+            ? tournament.getSettingsJson().get("broadcastBanner").asString(null) : null);
+        body.put("terminology", tournament.getSettingsJson() != null ? tournament.getSettingsJson().get("terminology") : null);
+        body.put("latestSeqNo", latestSeq);
+
+        if (ring.getActiveDivisionRunId() != null) {
+            DivisionRun activeDiv = divisionRunRepository.findById(ring.getActiveDivisionRunId()).orElse(null);
+            if (activeDiv != null) {
+                Map<String, Object> rich = bracketService.buildRichDivisionPayload(tournament.getOrgId(), activeDiv, true);
+                body.putAll(rich);
+                body.put("activeDivisionRunId", activeDiv.getId());
+                body.put("divisionName", activeDiv.getDisplayName() != null ? activeDiv.getDisplayName() : activeDiv.getName());
+                body.put("declarationsLocked", activeDiv.isDeclarationsLocked());
+                body.put("declarationsLockedAtUtc", activeDiv.getDeclarationsLockedAtUtc());
+                List<MatchOrHeat> matches = matchOrHeatRepository
+                    .findByDivisionRunIdOrderByMatchOrderAscRoundNumberAscPositionInRoundAsc(activeDiv.getId());
+                PublicMatchSummaryDto activeMatch = matches.stream()
+                    .filter(m -> "LIVE".equals(m.getStatus()) || "STAGED".equals(m.getStatus()))
+                    .findFirst()
+                    .or(() -> matches.stream().filter(m -> "PENDING".equals(m.getStatus())).findFirst())
+                    .map(this::toPublicMatch)
+                    .orElse(null);
+                body.put("activeMatch", activeMatch);
+            }
+        }
+        return ResponseEntity.ok(body);
     }
 
     @GetMapping("/{tournamentId}/results")
@@ -233,6 +302,13 @@ public class PublicTournamentController {
             ? tournament.getSettingsJson().get("terminology")
             : null;
 
+        Division activeDivisionEntity = (activeDiv != null && activeDiv.getDivisionId() != null)
+            ? divisionRepository.findByIdAndOrgId(activeDiv.getDivisionId(), tournament.getOrgId()).orElse(null)
+            : null;
+        tools.jackson.databind.JsonNode resolvedRulesJson = activeDiv != null
+            ? effectiveRulesResolver.resolveJsonForDivisionRun(cfg, activeDivisionEntity, activeDiv)
+            : (cfg != null ? effectiveRulesResolver.normalizeToV2Json(cfg.getRulesJson(), cfg.getScoringEngineType(), cfg.getScoreboardTemplate(), null) : null);
+
         return new PublicRingBoardDto(
             tournament.getId(),
             tournament.getName(),
@@ -242,14 +318,16 @@ public class PublicTournamentController {
             activeDiv != null ? activeDiv.getId() : null,
             activeDiv != null ? activeDiv.getName() : null,
             cfg != null ? cfg.getScoreboardTemplate() : "SPARRING_MATCH",
-            activeDiv != null ? activeDiv.getLockedRulesJson() : (cfg != null ? cfg.getRulesJson() : null),
+            resolvedRulesJson,
             activeMatch,
             divisionMatches,
             onDeck,
             inTheHole,
             banner,
             terminology,
-            latestSeq
+            latestSeq,
+            activeDiv != null && activeDiv.isDeclarationsLocked(),
+            activeDiv != null ? activeDiv.getDeclarationsLockedAtUtc() : null
         );
     }
 
@@ -272,7 +350,7 @@ public class PublicTournamentController {
             m.getPositionInRound(),
             m.getNextMatchId(),
             m.getStatus(),
-            m.getParticipantsJson(),
+            com.kahua.tournament.service.MatchParticipantsHelper.sanitizeForPublic(m.getParticipantsJson(), objectMapper),
             m.getClockStateJson()
         );
     }

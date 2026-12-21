@@ -24,6 +24,7 @@ public class PayStructureAdminService {
     private final RegistrationFeeRepository feeRepository;
     private final RegistrationMerchandiseRepository merchandiseRepository;
     private final RegistrationTaxConfigRepository taxConfigRepository;
+    private final IntakeTrackingService trackingService;
 
     // --- Sub-Operations ---
 
@@ -57,7 +58,10 @@ public class PayStructureAdminService {
                 .additionalEventFeeCents(nonNeg(req.getAdditionalEventFeeCents()))
                 .build();
 
-        return toSubOpDto(subOperationRepository.save(entity));
+        SubOperationDto dto = toSubOpDto(subOperationRepository.save(entity));
+        trackingService.recordAdminEvent(orgId, formId, versionId, "sub_operation.created",
+                "SUB_OPERATION", dto.getId().toString(), null, null, null);
+        return dto;
     }
 
     @Transactional
@@ -86,7 +90,10 @@ public class PayStructureAdminService {
         entity.setFirstEventFeeCents(nonNeg(req.getFirstEventFeeCents()));
         entity.setAdditionalEventFeeCents(nonNeg(req.getAdditionalEventFeeCents()));
 
-        return toSubOpDto(subOperationRepository.save(entity));
+        SubOperationDto dto = toSubOpDto(subOperationRepository.save(entity));
+        trackingService.recordAdminEvent(orgId, formId, versionId, "sub_operation.updated",
+                "SUB_OPERATION", dto.getId().toString(), null, null, null);
+        return dto;
     }
 
     @Transactional
@@ -98,6 +105,8 @@ public class PayStructureAdminService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Sub-operation does not belong to form version");
         }
         subOperationRepository.delete(entity);
+        trackingService.recordAdminEvent(orgId, formId, versionId, "sub_operation.deleted",
+                "SUB_OPERATION", subOpId.toString(), null, null, null);
     }
 
     // --- Fees ---
@@ -129,7 +138,10 @@ public class PayStructureAdminService {
                 .sortOrder(req.getSortOrder() != null ? req.getSortOrder() : 0)
                 .build();
 
-        return toFeeDto(feeRepository.save(entity));
+        RegistrationFeeDto dto = toFeeDto(feeRepository.save(entity));
+        trackingService.recordAdminEvent(orgId, formId, versionId, "fee.created",
+                "FEE", dto.getId().toString(), null, null, null);
+        return dto;
     }
 
     @Transactional
@@ -158,7 +170,10 @@ public class PayStructureAdminService {
             entity.setSortOrder(req.getSortOrder());
         }
 
-        return toFeeDto(feeRepository.save(entity));
+        RegistrationFeeDto dto = toFeeDto(feeRepository.save(entity));
+        trackingService.recordAdminEvent(orgId, formId, versionId, "fee.updated",
+                "FEE", dto.getId().toString(), null, null, null);
+        return dto;
     }
 
     @Transactional
@@ -170,6 +185,8 @@ public class PayStructureAdminService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Fee does not belong to form version");
         }
         feeRepository.delete(entity);
+        trackingService.recordAdminEvent(orgId, formId, versionId, "fee.deleted",
+                "FEE", feeId.toString(), null, null, null);
     }
 
     // --- Merchandise ---
@@ -202,7 +219,10 @@ public class PayStructureAdminService {
                 .sortOrder(req.getSortOrder() != null ? req.getSortOrder() : 0)
                 .build();
 
-        return toMerchandiseDto(merchandiseRepository.save(entity));
+        RegistrationMerchandiseDto dto = toMerchandiseDto(merchandiseRepository.save(entity));
+        trackingService.recordAdminEvent(orgId, formId, versionId, "merchandise.created",
+                "MERCHANDISE", dto.getId().toString(), null, null, null);
+        return dto;
     }
 
     @Transactional
@@ -234,7 +254,10 @@ public class PayStructureAdminService {
             entity.setSortOrder(req.getSortOrder());
         }
 
-        return toMerchandiseDto(merchandiseRepository.save(entity));
+        RegistrationMerchandiseDto dto = toMerchandiseDto(merchandiseRepository.save(entity));
+        trackingService.recordAdminEvent(orgId, formId, versionId, "merchandise.updated",
+                "MERCHANDISE", dto.getId().toString(), null, null, null);
+        return dto;
     }
 
     @Transactional
@@ -246,6 +269,8 @@ public class PayStructureAdminService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Merchandise does not belong to form version");
         }
         merchandiseRepository.delete(entity);
+        trackingService.recordAdminEvent(orgId, formId, versionId, "merchandise.deleted",
+                "MERCHANDISE", merchId.toString(), null, null, null);
     }
 
     // --- Tax Config ---
@@ -285,7 +310,10 @@ public class PayStructureAdminService {
         }
         entity.setMerchTaxLabel(req.getMerchTaxLabel());
 
-        return toTaxConfigDto(taxConfigRepository.save(entity));
+        RegistrationTaxConfigDto dto = toTaxConfigDto(taxConfigRepository.save(entity));
+        trackingService.recordAdminEvent(orgId, formId, versionId, "tax_config.updated",
+                "TAX_CONFIG", dto.getId() != null ? dto.getId().toString() : versionId.toString(), null, null, null);
+        return dto;
     }
 
     // --- Public Mapper Helpers ---

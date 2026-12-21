@@ -3,11 +3,14 @@ package com.kahua.tournament.controller;
 import com.kahua.tournament.dto.ScoreDtos.*;
 import com.kahua.tournament.entity.*;
 import com.kahua.tournament.repository.*;
+import com.kahua.tournament.service.BracketService;
+import com.kahua.tournament.service.EffectiveRulesResolver;
 import com.kahua.tournament.service.ScoreMutationService;
 import com.kahua.tournament.service.TournamentSseService;
 import com.kuleanasystems.security.TenantSecurityUtil;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -18,6 +21,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -27,11 +31,16 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class OperatorRingController {
 
+    private final TournamentRepository tournamentRepository;
     private final RingRepository ringRepository;
+    private final DivisionRepository divisionRepository;
     private final DivisionRunRepository divisionRunRepository;
     private final EventConfigRepository eventConfigRepository;
     private final CompetitorEntryRepository competitorEntryRepository;
     private final MatchOrHeatRepository matchOrHeatRepository;
+    private final ScoreEventRepository scoreEventRepository;
+    private final BracketService bracketService;
+    private final EffectiveRulesResolver effectiveRulesResolver;
     private final ScoreMutationService scoreMutationService;
     private final TournamentSseService sseService;
     private final ObjectMapper objectMapper;
@@ -45,6 +54,7 @@ public class OperatorRingController {
         Authentication auth
     ) {
         UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        Tournament tournament = tournamentRepository.findByIdAndOrgId(tournamentId, orgId).orElse(null);
         Ring ring = ringRepository.findByIdAndOrgId(ringId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Ring not found"));
 
@@ -52,8 +62,14 @@ public class OperatorRingController {
         DivisionRun activeDiv = ring.getActiveDivisionRunId() != null
             ? queue.stream().filter(d -> d.getId().equals(ring.getActiveDivisionRunId())).findFirst().orElse(null)
             : null;
+        Division division = (activeDiv != null && activeDiv.getDivisionId() != null)
+            ? divisionRepository.findByIdAndOrgId(activeDiv.getDivisionId(), orgId).orElse(null)
+            : null;
         EventConfig config = (activeDiv != null && activeDiv.getEventConfigId() != null)
             ? eventConfigRepository.findById(activeDiv.getEventConfigId()).orElse(null)
+            : null;
+        JsonNode effectiveRules = activeDiv != null
+            ? effectiveRulesResolver.resolveJsonForDivisionRun(config, division, activeDiv)
             : null;
         List<CompetitorEntry> competitors = activeDiv != null
             ? competitorEntryRepository.findByDivisionRunIdOrderBySeedAsc(activeDiv.getId())
@@ -62,14 +78,35 @@ public class OperatorRingController {
             ? ensureFullBracket(orgId, activeDiv, competitors)
             : List.of();
 
-        return ResponseEntity.ok(Map.of(
-            "ring", ring,
-            "divisionQueue", queue,
-            "activeDivision", activeDiv != null ? activeDiv : Map.of(),
-            "eventConfig", config != null ? config : Map.of(),
-            "competitors", competitors,
-            "matches", matches
-        ));
+        Map<String, Object> tournamentMeta = new LinkedHashMap<>();
+        if (tournament != null) {
+            tournamentMeta.put("id", tournament.getId());
+            tournamentMeta.put("name", tournament.getName());
+            tournamentMeta.put("status", tournament.getStatus());
+            if (tournament.getSettingsJson() != null) {
+                if (tournament.getSettingsJson().has("terminology")) {
+                    tournamentMeta.put("terminology", tournament.getSettingsJson().get("terminology"));
+                }
+                if (tournament.getSettingsJson().has("broadcastBanner")) {
+                    tournamentMeta.put("broadcastBanner", tournament.getSettingsJson().get("broadcastBanner").asString(null));
+                }
+            }
+        }
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("tournament", tournamentMeta);
+        payload.put("ring", ring);
+        payload.put("divisionQueue", queue);
+        payload.put("activeDivision", activeDiv != null ? activeDiv : Map.of());
+        payload.put("eventConfig", config != null ? config : Map.of());
+        payload.put("effectiveRules", effectiveRules != null ? effectiveRules : Map.of());
+        payload.put("lockedRules", activeDiv != null && activeDiv.getLockedRulesJson() != null ? activeDiv.getLockedRulesJson() : (effectiveRules != null ? effectiveRules : Map.of()));
+        payload.put("declarationsLocked", activeDiv != null && activeDiv.isDeclarationsLocked());
+        payload.put("declarationsLockedAtUtc", activeDiv != null ? activeDiv.getDeclarationsLockedAtUtc() : null);
+        payload.put("competitors", competitors);
+        payload.put("matches", matches);
+
+        return ResponseEntity.ok(payload);
     }
 
     @PostMapping("/{tournamentId}/events/batch")
@@ -87,6 +124,76 @@ public class OperatorRingController {
         } catch (ScoreMutationService.StateConflictException conflict) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(conflict.getConflict());
         }
+    }
+
+    @GetMapping("/{tournamentId}/matches/{matchId}/events")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER', 'OPERATOR', 'JUDGE')")
+    public ResponseEntity<List<ScoreEvent>> getMatchEvents(
+        @PathVariable UUID tournamentId,
+        @PathVariable UUID matchId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        matchOrHeatRepository.findByIdAndOrgId(matchId, orgId)
+            .orElseThrow(() -> new IllegalArgumentException("Match not found"));
+        return ResponseEntity.ok(scoreEventRepository.findByMatchIdOrderBySeqNoAsc(matchId));
+    }
+
+    /**
+     * FR-6.5: Load a staged match onto the ring console, enforcing the Strict In-Progress Switch Lock.
+     */
+    @PostMapping("/{tournamentId}/rings/{ringId}/load-match/{matchId}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER', 'OPERATOR')")
+    public ResponseEntity<?> loadMatchOntoRing(
+        @PathVariable UUID tournamentId,
+        @PathVariable UUID ringId,
+        @PathVariable UUID matchId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        ringRepository.findByIdAndOrgId(ringId, orgId)
+            .orElseThrow(() -> new IllegalArgumentException("Ring not found"));
+        MatchOrHeat match = matchOrHeatRepository.findByIdAndOrgId(matchId, orgId)
+            .orElseThrow(() -> new IllegalArgumentException("Match not found"));
+        try {
+            scoreMutationService.assertNoOtherLiveMatchInDivision(match.getDivisionRunId(), match.getId());
+        } catch (ScoreMutationService.StateConflictException conflict) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(conflict.getConflict());
+        }
+        if ("PENDING".equalsIgnoreCase(match.getStatus())) {
+            match.setStatus("STAGED");
+            match.setUpdatedAtUtc(Instant.now());
+            match = matchOrHeatRepository.save(match);
+        }
+        return ResponseEntity.ok(match);
+    }
+
+    /**
+     * FR-6.2 / FR-6.5: Load a competitor onto the ring for ONE_AT_A_TIME runs, enforcing the Strict In-Progress Switch Lock.
+     */
+    @PostMapping("/{tournamentId}/rings/{ringId}/load-competitor/{competitorId}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER', 'OPERATOR')")
+    public ResponseEntity<?> loadCompetitorOntoRing(
+        @PathVariable UUID tournamentId,
+        @PathVariable UUID ringId,
+        @PathVariable UUID competitorId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        ringRepository.findByIdAndOrgId(ringId, orgId)
+            .orElseThrow(() -> new IllegalArgumentException("Ring not found"));
+        CompetitorEntry entry = competitorEntryRepository.findByIdAndOrgId(competitorId, orgId)
+            .orElseThrow(() -> new IllegalArgumentException("Competitor not found"));
+        try {
+            scoreMutationService.assertNoOtherLiveMatchInDivision(entry.getDivisionRunId(), null);
+        } catch (ScoreMutationService.StateConflictException conflict) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(conflict.getConflict());
+        }
+        entry.setStatus("UP_NOW");
+        return ResponseEntity.ok(competitorEntryRepository.save(entry));
     }
 
     @PatchMapping("/{tournamentId}/competitors/{competitorId}/status")
@@ -119,12 +226,16 @@ public class OperatorRingController {
             .orElseThrow(() -> new IllegalArgumentException("Ring not found"));
         DivisionRun div = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("DivisionRun not found"));
+        Division division = div.getDivisionId() != null
+            ? divisionRepository.findByIdAndOrgId(div.getDivisionId(), orgId).orElse(null)
+            : null;
         EventConfig cfg = div.getEventConfigId() != null
             ? eventConfigRepository.findById(div.getEventConfigId()).orElse(null)
             : null;
 
-        if (div.getRulesLockedAtUtc() == null && cfg != null) {
-            div.setLockedRulesJson(cfg.getRulesJson());
+        if (div.getRulesLockedAtUtc() == null) {
+            JsonNode resolvedEffectiveRules = effectiveRulesResolver.computeUnlockedEffectiveJson(cfg, division, div);
+            div.setLockedRulesJson(resolvedEffectiveRules);
             div.setRulesLockedAtUtc(Instant.now());
         }
         div.setRingId(ring.getId());
@@ -137,254 +248,78 @@ public class OperatorRingController {
         ring.setUpdatedAtUtc(Instant.now());
         ringRepository.save(ring);
 
-        if (matchOrHeatRepository.findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(div.getId()).isEmpty()) {
-            List<CompetitorEntry> comps = competitorEntryRepository.findByDivisionRunIdOrderBySeedAsc(div.getId());
-            generateFullBracket(orgId, div, comps);
-        } else {
-            List<CompetitorEntry> comps = competitorEntryRepository.findByDivisionRunIdOrderBySeedAsc(div.getId());
-            ensureFullBracket(orgId, div, comps);
-        }
+        bracketService.ensureMatchesForDivisionRun(orgId, div.getId());
 
         return ResponseEntity.ok(div);
     }
 
     private List<MatchOrHeat> ensureFullBracket(UUID orgId, DivisionRun div, List<CompetitorEntry> comps) {
-        List<MatchOrHeat> existing = matchOrHeatRepository.findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(div.getId());
-        if (existing.isEmpty()) {
-            return comps.size() >= 2 ? generateFullBracket(orgId, div, comps) : List.of();
-        }
-        boolean normalized = false;
-        for (MatchOrHeat m : existing) {
-            if (com.kahua.tournament.service.MatchParticipantsHelper.normalizeMatch(m, objectMapper)) {
-                matchOrHeatRepository.save(m);
-                normalized = true;
-            }
-        }
-        if (normalized) {
-            existing = matchOrHeatRepository.findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(div.getId());
-        }
-        int round1Count = (int) existing.stream().filter(m -> m.getRoundNumber() == 1).count();
-        boolean hasHigherRounds = existing.stream().anyMatch(m -> m.getRoundNumber() > 1);
-        if (round1Count > 1 && !hasHigherRounds) {
-            List<MatchOrHeat> r1 = existing.stream().filter(m -> m.getRoundNumber() == 1).toList();
-            int totalRounds = (int) Math.ceil(Math.log(round1Count * 2) / Math.log(2));
-            buildHigherRounds(orgId, div.getId(), totalRounds, r1);
-            for (MatchOrHeat m : r1) {
-                if ("COMPLETED".equals(m.getStatus()) && m.getNextMatchId() != null) {
-                    advanceCompletedMatch(m);
-                }
-            }
-            return matchOrHeatRepository.findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(div.getId());
-        }
-
-        // Ensure 3rd/4th place (small final) exists if totalRounds >= 2
-        int maxRound = existing.stream().mapToInt(MatchOrHeat::getRoundNumber).max().orElse(1);
-        if (maxRound >= 2) {
-            long finalRoundCount = existing.stream().filter(m -> m.getRoundNumber() == maxRound).count();
-            if (finalRoundCount == 1) {
-                MatchOrHeat bronzeMatch = matchOrHeatRepository.save(MatchOrHeat.builder()
-                    .orgId(orgId)
-                    .divisionRunId(div.getId())
-                    .roundNumber(maxRound)
-                    .positionInRound(2)
-                    .status("PENDING")
-                    .participantsJson(objectMapper.valueToTree(Map.of(
-                        "red", Map.of("publicDisplayName", "TBD", "club", "", "score", 0, "warnings", 0),
-                        "blue", Map.of("publicDisplayName", "TBD", "club", "", "score", 0, "warnings", 0)
-                    )))
-                    .clockStateJson(objectMapper.valueToTree(Map.of("clockStatus", "PAUSED", "remainingMs", 120000, "round", 1, "totalRounds", 2)))
-                    .build());
-                List<MatchOrHeat> semis = existing.stream().filter(m -> m.getRoundNumber() == maxRound - 1).toList();
-                for (MatchOrHeat semi : semis) {
-                    semi.setLoserNextMatchId(bronzeMatch.getId());
-                    matchOrHeatRepository.save(semi);
-                    if ("COMPLETED".equals(semi.getStatus())) {
-                        advanceCompletedMatch(semi);
-                    }
-                }
-                return matchOrHeatRepository.findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(div.getId());
-            }
-        }
-        return existing;
+        return bracketService.ensureMatchesForDivisionRun(orgId, div.getId());
     }
 
-    private List<MatchOrHeat> generateFullBracket(UUID orgId, DivisionRun div, List<CompetitorEntry> comps) {
-        if (comps.size() < 2) return List.of();
-        int bracketSize = 1;
-        while (bracketSize < comps.size()) bracketSize *= 2;
-        int totalRounds = (int) (Math.log(bracketSize) / Math.log(2));
-
-        // Create rounds from Final down to Round 2 so nextMatchId & loserNextMatchId are known
-        Map<Integer, List<MatchOrHeat>> roundsMap = new java.util.HashMap<>();
-        for (int r = totalRounds; r >= 2; r--) {
-            int countInRound = bracketSize >> r;
-            List<MatchOrHeat> list = new java.util.ArrayList<>();
-            List<MatchOrHeat> nextList = roundsMap.get(r + 1);
-            for (int p = 1; p <= countInRound; p++) {
-                UUID nextId = (nextList != null) ? nextList.get((p - 1) / 2).getId() : null;
-                UUID loserNextId = (r == totalRounds - 1 && nextList != null && nextList.size() >= 2) ? nextList.get(1).getId() : null;
-                list.add(matchOrHeatRepository.save(MatchOrHeat.builder()
-                    .orgId(orgId)
-                    .divisionRunId(div.getId())
-                    .roundNumber(r)
-                    .positionInRound(p)
-                    .nextMatchId(nextId)
-                    .loserNextMatchId(loserNextId)
-                    .status("PENDING")
-                    .participantsJson(objectMapper.valueToTree(Map.of(
-                        "red", Map.of("publicDisplayName", "TBD", "club", "", "score", 0, "warnings", 0),
-                        "blue", Map.of("publicDisplayName", "TBD", "club", "", "score", 0, "warnings", 0)
-                    )))
-                    .clockStateJson(objectMapper.valueToTree(Map.of("clockStatus", "PAUSED", "remainingMs", 120000, "round", 1, "totalRounds", 2)))
-                    .build()));
-            }
-            // Add 3rd/4th place (small final) in Final round
-            if (r == totalRounds && totalRounds >= 2) {
-                list.add(matchOrHeatRepository.save(MatchOrHeat.builder()
-                    .orgId(orgId)
-                    .divisionRunId(div.getId())
-                    .roundNumber(r)
-                    .positionInRound(2)
-                    .status("PENDING")
-                    .participantsJson(objectMapper.valueToTree(Map.of(
-                        "red", Map.of("publicDisplayName", "TBD", "club", "", "score", 0, "warnings", 0),
-                        "blue", Map.of("publicDisplayName", "TBD", "club", "", "score", 0, "warnings", 0)
-                    )))
-                    .clockStateJson(objectMapper.valueToTree(Map.of("clockStatus", "PAUSED", "remainingMs", 120000, "round", 1, "totalRounds", 2)))
-                    .build()));
-            }
-            roundsMap.put(r, list);
-        }
-
-        // Create Round 1 matches
-        int r1Count = bracketSize / 2;
-        List<MatchOrHeat> r2List = roundsMap.get(2);
-        List<MatchOrHeat> r1List = new java.util.ArrayList<>();
-        for (int p = 1; p <= r1Count; p++) {
-            int idxA = (p - 1) * 2;
-            int idxB = idxA + 1;
-            CompetitorEntry red = idxA < comps.size() ? comps.get(idxA) : null;
-            CompetitorEntry blue = idxB < comps.size() ? comps.get(idxB) : null;
-
-            if (p == 2) {
-                if (red != null) { red.setStatus("ON_DECK"); competitorEntryRepository.save(red); }
-                if (blue != null) { blue.setStatus("ON_DECK"); competitorEntryRepository.save(blue); }
-            }
-
-            Map<String, Object> redMap = red != null
-                ? Map.of("competitorId", red.getId().toString(), "publicDisplayName", red.getPublicDisplayName(), "club", red.getClubOrTeam() != null ? red.getClubOrTeam() : "", "score", 0, "warnings", 0)
-                : Map.of("publicDisplayName", "BYE", "club", "", "score", 0, "warnings", 0);
-            Map<String, Object> blueMap = blue != null
-                ? Map.of("competitorId", blue.getId().toString(), "publicDisplayName", blue.getPublicDisplayName(), "club", blue.getClubOrTeam() != null ? blue.getClubOrTeam() : "", "score", 0, "warnings", 0)
-                : Map.of("publicDisplayName", "BYE", "club", "", "score", 0, "warnings", 0);
-
-            boolean isBye = (red == null || blue == null);
-            UUID nextId = (r2List != null) ? r2List.get((p - 1) / 2).getId() : null;
-
-            MatchOrHeat saved = matchOrHeatRepository.save(MatchOrHeat.builder()
-                .orgId(orgId)
-                .divisionRunId(div.getId())
-                .roundNumber(1)
-                .positionInRound(p)
-                .nextMatchId(nextId)
-                .status(isBye ? "COMPLETED" : (p == 1 ? "STAGED" : "PENDING"))
-                .participantsJson(objectMapper.valueToTree(Map.of("red", redMap, "blue", blueMap)))
-                .clockStateJson(objectMapper.valueToTree(Map.of("clockStatus", "PAUSED", "remainingMs", 120000, "round", 1, "totalRounds", 2)))
-                .build());
-            r1List.add(saved);
-
-            if (isBye && nextId != null && red != null) {
-                advanceCompletedMatch(saved);
-            }
-        }
-        return matchOrHeatRepository.findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(div.getId());
+    /**
+     * Save pre-break declaredCounts for active competitors in an ATTEMPT_RATIO division.
+     * Optionally locks immediately when body.lock == true.
+     */
+    @PostMapping("/{tournamentId}/divisions/{divisionRunId}/declarations")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER', 'OPERATOR')")
+    public ResponseEntity<Map<String, Object>> saveDeclarations(
+        @PathVariable UUID tournamentId,
+        @PathVariable UUID divisionRunId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody Map<String, Object> body,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> declarations = body != null && body.get("declarations") instanceof List<?> list
+            ? (List<Map<String, Object>>) list
+            : List.of();
+        boolean lock = body != null && Boolean.TRUE.equals(body.get("lock"));
+        return ResponseEntity.ok(
+            bracketService.saveAttemptDeclarations(orgId, tournamentId, divisionRunId, declarations, lock)
+        );
     }
 
-    private List<MatchOrHeat> buildHigherRounds(UUID orgId, UUID divisionRunId, int totalRounds, List<MatchOrHeat> r1Matches) {
-        Map<Integer, List<MatchOrHeat>> roundsMap = new java.util.HashMap<>();
-        int bracketSize = 1 << totalRounds;
-        for (int r = totalRounds; r >= 2; r--) {
-            int countInRound = Math.max(1, bracketSize >> r);
-            List<MatchOrHeat> list = new java.util.ArrayList<>();
-            List<MatchOrHeat> nextList = roundsMap.get(r + 1);
-            for (int p = 1; p <= countInRound; p++) {
-                UUID nextId = (nextList != null) ? nextList.get((p - 1) / 2).getId() : null;
-                list.add(matchOrHeatRepository.save(MatchOrHeat.builder()
-                    .orgId(orgId)
-                    .divisionRunId(divisionRunId)
-                    .roundNumber(r)
-                    .positionInRound(p)
-                    .nextMatchId(nextId)
-                    .status("PENDING")
-                    .participantsJson(objectMapper.valueToTree(Map.of(
-                        "red", Map.of("publicDisplayName", "TBD", "club", "", "score", 0, "warnings", 0),
-                        "blue", Map.of("publicDisplayName", "TBD", "club", "", "score", 0, "warnings", 0)
-                    )))
-                    .clockStateJson(objectMapper.valueToTree(Map.of("clockStatus", "PAUSED", "remainingMs", 120000, "round", 1, "totalRounds", 2)))
-                    .build()));
-            }
-            roundsMap.put(r, list);
-        }
-        List<MatchOrHeat> r2 = roundsMap.get(2);
-        if (r2 != null) {
-            for (int i = 0; i < r1Matches.size(); i++) {
-                MatchOrHeat m = r1Matches.get(i);
-                int targetIdx = Math.min(r2.size() - 1, i / 2);
-                m.setNextMatchId(r2.get(targetIdx).getId());
-                matchOrHeatRepository.save(m);
-            }
-        }
-        return r2 != null ? r2 : List.of();
+    /**
+     * Lock pre-break declarations once all active competitors have declaredCount > 0.
+     */
+    @PostMapping("/{tournamentId}/divisions/{divisionRunId}/declarations/lock")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER', 'OPERATOR')")
+    public ResponseEntity<Map<String, Object>> lockDeclarations(
+        @PathVariable UUID tournamentId,
+        @PathVariable UUID divisionRunId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(
+            bracketService.lockAttemptDeclarations(orgId, tournamentId, divisionRunId)
+        );
     }
 
-    private void advanceCompletedMatch(MatchOrHeat completed) {
-        if (completed.getNextMatchId() == null || completed.getParticipantsJson() == null) return;
-        var p = completed.getParticipantsJson();
-        var red = p.get("red");
-        var blue = p.get("blue");
-        String winnerSide = "red";
-        if (blue != null && !"BYE".equalsIgnoreCase(blue.path("publicDisplayName").asString(""))) {
-            int rs = red != null ? red.path("score").asInt(0) : 0;
-            int bs = blue.path("score").asInt(0);
-            if (bs > rs) winnerSide = "blue";
-        }
-        var winnerNode = p.get(winnerSide);
-        if (winnerNode != null) {
-            matchOrHeatRepository.findById(completed.getNextMatchId()).ifPresent(next -> {
-                var nextP = (tools.jackson.databind.node.ObjectNode) next.getParticipantsJson().deepCopy();
-                String slot = (completed.getPositionInRound() % 2 == 1) ? "red" : "blue";
-                var adv = (tools.jackson.databind.node.ObjectNode) winnerNode.deepCopy();
-                adv.put("score", 0);
-                adv.put("warnings", 0);
-                nextP.set(slot, adv);
-                next.setParticipantsJson(nextP);
-                if (!"TBD".equals(nextP.path("red").path("publicDisplayName").asString("TBD"))
-                    && !"TBD".equals(nextP.path("blue").path("publicDisplayName").asString("TBD"))
-                    && "PENDING".equals(next.getStatus())) {
-                    next.setStatus("STAGED");
-                }
-                matchOrHeatRepository.save(next);
-            });
-        }
-        String loserSide = "red".equals(winnerSide) ? "blue" : "red";
-        var loserNode = p.get(loserSide);
-        if (completed.getLoserNextMatchId() != null && loserNode != null) {
-            matchOrHeatRepository.findById(completed.getLoserNextMatchId()).ifPresent(bronze -> {
-                var bronzeP = (tools.jackson.databind.node.ObjectNode) bronze.getParticipantsJson().deepCopy();
-                String slot = (completed.getPositionInRound() % 2 == 1) ? "red" : "blue";
-                var adv = (tools.jackson.databind.node.ObjectNode) loserNode.deepCopy();
-                adv.put("score", 0);
-                adv.put("warnings", 0);
-                bronzeP.set(slot, adv);
-                bronze.setParticipantsJson(bronzeP);
-                if (!"TBD".equals(bronzeP.path("red").path("publicDisplayName").asString("TBD"))
-                    && !"TBD".equals(bronzeP.path("blue").path("publicDisplayName").asString("TBD"))
-                    && "PENDING".equals(bronze.getStatus())) {
-                    bronze.setStatus("STAGED");
-                }
-                matchOrHeatRepository.save(bronze);
-            });
-        }
+    /**
+     * Unlock pre-break declarations. Allowed for operators only before any boards are broken;
+     * requires ADMIN role + reasonCode once breaking has started.
+     */
+    @PostMapping("/{tournamentId}/divisions/{divisionRunId}/declarations/unlock")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER', 'OPERATOR')")
+    public ResponseEntity<Map<String, Object>> unlockDeclarations(
+        @PathVariable UUID tournamentId,
+        @PathVariable UUID divisionRunId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody(required = false) Map<String, Object> body,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        String reasonCode = body != null && body.get("reasonCode") != null ? String.valueOf(body.get("reasonCode")) : null;
+        boolean isAdmin = auth != null && auth.getAuthorities().stream().anyMatch(a -> {
+            String r = a.getAuthority();
+            return "ROLE_ADMIN".equals(r) || "ROLE_SUPERADMIN".equals(r) || "ROLE_SUPER_ADMIN".equals(r) || "ROLE_OWNER".equals(r);
+        });
+        return ResponseEntity.ok(
+            bracketService.unlockAttemptDeclarations(orgId, tournamentId, divisionRunId, reasonCode, isAdmin)
+        );
     }
 
     @GetMapping(value = "/{tournamentId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

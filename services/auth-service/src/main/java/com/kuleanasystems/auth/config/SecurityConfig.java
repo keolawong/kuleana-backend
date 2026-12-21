@@ -34,9 +34,28 @@ public class SecurityConfig {
             )
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
-                .requestMatchers("/api/auth/**", "/error").permitAll()
+                // Explicitly require authentication on account-management endpoints under /api/auth
+                .requestMatchers(
+                    "/api/auth/change-password",
+                    "/api/auth/profile",
+                    "/api/auth/security-questions",
+                    "/api/auth/me"
+                ).authenticated()
+                // Public authentication & onboarding endpoints
+                .requestMatchers(
+                    "/api/auth/login",
+                    "/api/auth/register",
+                    "/api/auth/link-account",
+                    "/api/auth/logout",
+                    "/api/auth/reset-password",
+                    "/api/auth/registration-config",
+                    "/api/auth/security-questions/pool",
+                    "/api/auth/security-questions/challenge/**",
+                    "/error"
+                ).permitAll()
                 .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
-                .requestMatchers("/actuator/**").permitAll()
+                .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
+                .requestMatchers("/actuator/**").hasAnyRole("ADMIN", "SUPERADMIN")
                 .anyRequest().authenticated()
             );
 

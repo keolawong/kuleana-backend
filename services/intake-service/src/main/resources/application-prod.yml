@@ -2,5 +2,16 @@ spring:
   jpa:
     show-sql: false
 
+management:
+  endpoint:
+    health:
+      show-details: never
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
 gcp:
   tasks-enabled: ${GCP_TASKS_ENABLED:true}

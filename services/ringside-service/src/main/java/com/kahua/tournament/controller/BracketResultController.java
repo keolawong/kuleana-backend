@@ -56,6 +56,16 @@ public class BracketResultController {
         return ResponseEntity.ok(bracketResultService.getResultsForBracket(orgId, divisionRunId));
     }
 
+    @GetMapping("/brackets/{divisionRunId}/results/podium")
+    public ResponseEntity<Map<String, Object>> getBracketPodium(
+        @PathVariable UUID divisionRunId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(bracketResultService.getPodiumForBracket(orgId, divisionRunId));
+    }
+
     @GetMapping("/{tournamentId}/results")
     public ResponseEntity<List<BracketResult>> getTournamentResults(
         @PathVariable UUID tournamentId,

@@ -31,6 +31,12 @@ public class PendingRosterChange {
     @Column(name = "division_run_id")
     private UUID divisionRunId;
 
+    @Column(name = "module_id")
+    private UUID moduleId;
+
+    @Column(name = "person_id")
+    private UUID personId;
+
     @Column(name = "source_submission_id", nullable = false)
     private UUID sourceSubmissionId;
 
@@ -44,6 +50,15 @@ public class PendingRosterChange {
     @Column(nullable = false, length = 32)
     @Builder.Default
     private String status = "PENDING";
+
+    @Column(name = "resolution_notes", columnDefinition = "TEXT")
+    private String resolutionNotes;
+
+    @Column(name = "resolved_at_utc")
+    private Instant resolvedAtUtc;
+
+    @Column(name = "resolved_by")
+    private UUID resolvedBy;
 
     @Column(name = "created_at_utc", nullable = false, updatable = false)
     @Builder.Default

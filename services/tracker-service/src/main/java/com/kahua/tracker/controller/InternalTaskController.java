@@ -4,6 +4,8 @@ import com.kahua.tracker.entity.TrackingLandingZone;
 import com.kahua.tracker.repository.TrackingLandingZoneRepository;
 import com.kahua.tracker.service.CloudTasksService;
 import com.kahua.tracker.service.LandingZoneProcessor;
+import com.kuleanasystems.security.InternalApiKeyValidator;
+import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -25,9 +27,15 @@ public class InternalTaskController {
     private final LandingZoneProcessor landingZoneProcessor;
     private final TrackingLandingZoneRepository landingZoneRepository;
     private final CloudTasksService cloudTasksService;
+    private final com.kahua.tracker.service.v2.BatchIngestService batchIngestService;
 
-    @Value("${security.internal-task-api-key:default-internal-key-change-me}")
+    @Value("${security.internal-task-api-key}")
     private String internalApiKey;
+
+    @PostConstruct
+    void validateConfig() {
+        InternalApiKeyValidator.requireConfigured(internalApiKey, "security.internal-task-api-key");
+    }
 
     @PostMapping("/process-landing-zone/{id}")
     public ResponseEntity<Void> processLandingZone(
@@ -35,7 +43,7 @@ public class InternalTaskController {
             @RequestHeader(value = "X-Internal-Task-Key", required = false) String taskKey,
             @RequestHeader(value = "X-CloudTasks-TaskRetryCount", required = false, defaultValue = "0") int retryCount) {
 
-        if (taskKey == null || !taskKey.equals(internalApiKey)) {
+        if (!InternalApiKeyValidator.isValid(internalApiKey, taskKey)) {
             log.warn("Unauthorized attempt to access internal task webhook for ID: {}", id);
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
@@ -53,7 +61,7 @@ public class InternalTaskController {
     public ResponseEntity<Map<String, Object>> sweepLandingZone(
             @RequestHeader(value = "X-Internal-Task-Key", required = false) String taskKey) {
 
-        if (taskKey == null || !taskKey.equals(internalApiKey)) {
+        if (!InternalApiKeyValidator.isValid(internalApiKey, taskKey)) {
             log.warn("Unauthorized attempt to access sweep-landing-zone webhook");
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
@@ -70,5 +78,19 @@ public class InternalTaskController {
 
         log.info("Sweeper enqueued {} stale Landing Zone records for processing", staleRecords.size());
         return ResponseEntity.ok(Map.of("count", staleRecords.size()));
+    }
+
+    @PostMapping("/process-batch/{batchId}")
+    public ResponseEntity<Map<String, Object>> processBatch(
+            @PathVariable("batchId") UUID batchId,
+            @RequestHeader(value = "X-Internal-Task-Key", required = false) String taskKey) {
+
+        if (!InternalApiKeyValidator.isValid(internalApiKey, taskKey)) {
+            log.warn("Unauthorized attempt to access process-batch webhook for batch: {}", batchId);
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
+        int processed = batchIngestService.processBatch(batchId, "cloud-task-worker");
+        return ResponseEntity.ok(Map.of("batchId", batchId.toString(), "processed", processed));
     }
 }

@@ -7,6 +7,7 @@ import com.kahua.assets.dto.DevicePatchDto;
 import com.kahua.assets.entity.Device;
 import com.kahua.assets.service.DeviceService;
 import jakarta.persistence.EntityNotFoundException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -14,6 +15,9 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -41,19 +45,29 @@ class DeviceControllerTest {
 
     private Device mockDevice;
     private UUID mockId;
+    private UUID mockOrgId;
 
     @BeforeEach
     void setUp() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("testuser", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
         mockMvc = MockMvcBuilders.standaloneSetup(deviceController).build();
         objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
 
         mockId = UUID.randomUUID();
+        mockOrgId = UUID.randomUUID();
         mockDevice = new Device();
         mockDevice.setId(mockId);
+        mockDevice.setOrgId(mockOrgId);
         mockDevice.setDeviceId("POS-001");
         mockDevice.setDeviceNumber("001");
         mockDevice.setIsActive(true);
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -65,6 +79,7 @@ class DeviceControllerTest {
         when(deviceService.createDevice(any(DeviceDto.class))).thenReturn(mockDevice);
 
         mockMvc.perform(post("/api/devices")
+                .header("X-Org-Id", mockOrgId.toString())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(dto)))
                 .andExpect(status().isCreated())
@@ -82,6 +97,7 @@ class DeviceControllerTest {
         when(deviceService.bulkCreateDevices(anyList())).thenReturn(List.of(mockDevice));
 
         mockMvc.perform(post("/api/devices/bulk")
+                .header("X-Org-Id", mockOrgId.toString())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(List.of(dto1))))
                 .andExpect(status().isOk())
@@ -91,7 +107,7 @@ class DeviceControllerTest {
 
     @Test
     void getDevices_shouldReturn200() throws Exception {
-        when(deviceService.searchDevices(eq("POS"), eq(true), eq("deviceNumber"), eq("asc")))
+        when(deviceService.searchDevices(eq("POS"), eq(true), eq(null), eq("deviceNumber"), eq("asc")))
                 .thenReturn(List.of(mockDevice));
 
         mockMvc.perform(get("/api/devices")
@@ -106,7 +122,7 @@ class DeviceControllerTest {
 
     @Test
     void getDevices_shouldReturn204IfEmpty() throws Exception {
-        when(deviceService.searchDevices(any(), any(), any(), any()))
+        when(deviceService.searchDevices(any(), any(), any(), any(), any()))
                 .thenReturn(List.of());
 
         mockMvc.perform(get("/api/devices"))
@@ -138,6 +154,7 @@ class DeviceControllerTest {
         DevicePatchDto patch = new DevicePatchDto();
         patch.setDeviceId("POS-002");
 
+        when(deviceService.getDeviceById(mockId)).thenReturn(mockDevice);
         when(deviceService.updateDevice(eq(mockId), any(DevicePatchDto.class))).thenReturn(mockDevice);
 
         mockMvc.perform(patch("/api/devices/{id}", mockId)
@@ -150,7 +167,7 @@ class DeviceControllerTest {
     @Test
     void updateDevice_notFound_shouldReturn404() throws Exception {
         DevicePatchDto patch = new DevicePatchDto();
-        when(deviceService.updateDevice(eq(mockId), any(DevicePatchDto.class)))
+        when(deviceService.getDeviceById(mockId))
                 .thenThrow(new EntityNotFoundException("Device not found with id: " + mockId));
 
         mockMvc.perform(patch("/api/devices/{id}", mockId)
@@ -161,6 +178,7 @@ class DeviceControllerTest {
 
     @Test
     void deleteDevice_shouldReturn204() throws Exception {
+        when(deviceService.getDeviceById(mockId)).thenReturn(mockDevice);
         doNothing().when(deviceService).deleteDevice(mockId);
 
         mockMvc.perform(delete("/api/devices/{id}", mockId))

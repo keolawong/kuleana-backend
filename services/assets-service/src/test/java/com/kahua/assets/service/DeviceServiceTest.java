@@ -45,6 +45,8 @@ class DeviceServiceTest {
     @InjectMocks
     private DeviceService deviceService;
 
+    private static final UUID DEFAULT_ORG_ID = UUID.fromString("b0000000-0000-0000-0000-000000000002");
+
     private UUID mockId;
     private Device mockDevice;
 
@@ -53,6 +55,7 @@ class DeviceServiceTest {
         mockId = UUID.randomUUID();
         mockDevice = new Device();
         mockDevice.setId(mockId);
+        mockDevice.setOrgId(DEFAULT_ORG_ID);
         mockDevice.setDeviceId("POS-100");
         mockDevice.setDeviceNumber("100");
         mockDevice.setIsActive(true);
@@ -65,8 +68,8 @@ class DeviceServiceTest {
         dto.setDeviceId("POS-100");
         dto.setDeviceNumber("100");
 
-        when(deviceRepository.existsByDeviceId("POS-100")).thenReturn(false);
-        when(deviceRepository.existsByDeviceNumber("100")).thenReturn(false);
+        when(deviceRepository.existsByDeviceIdAndOrgId("POS-100", DEFAULT_ORG_ID)).thenReturn(false);
+        when(deviceRepository.existsByDeviceNumberAndOrgId("100", DEFAULT_ORG_ID)).thenReturn(false);
         when(deviceRepository.save(any(Device.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         Device created = deviceService.createDevice(dto);
@@ -88,10 +91,10 @@ class DeviceServiceTest {
         dto2.setDeviceId("POS-102");
         dto2.setDeviceNumber("102");
 
-        when(deviceRepository.existsByDeviceId("POS-101")).thenReturn(false);
-        when(deviceRepository.existsByDeviceNumber("101")).thenReturn(false);
-        when(deviceRepository.existsByDeviceId("POS-102")).thenReturn(false);
-        when(deviceRepository.existsByDeviceNumber("102")).thenReturn(false);
+        when(deviceRepository.existsByDeviceIdAndOrgId("POS-101", DEFAULT_ORG_ID)).thenReturn(false);
+        when(deviceRepository.existsByDeviceNumberAndOrgId("101", DEFAULT_ORG_ID)).thenReturn(false);
+        when(deviceRepository.existsByDeviceIdAndOrgId("POS-102", DEFAULT_ORG_ID)).thenReturn(false);
+        when(deviceRepository.existsByDeviceNumberAndOrgId("102", DEFAULT_ORG_ID)).thenReturn(false);
         when(deviceRepository.saveAll(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
 
         List<Device> result = deviceService.bulkCreateDevices(List.of(dto1, dto2));
@@ -129,7 +132,7 @@ class DeviceServiceTest {
         dto1.setDeviceId("POS-101");
         dto1.setDeviceNumber("101");
 
-        when(deviceRepository.existsByDeviceId("POS-101")).thenReturn(true);
+        when(deviceRepository.existsByDeviceIdAndOrgId("POS-101", DEFAULT_ORG_ID)).thenReturn(true);
 
         assertThrows(IllegalArgumentException.class, () -> deviceService.bulkCreateDevices(List.of(dto1)));
         verify(deviceRepository, never()).saveAll(any());
@@ -141,7 +144,7 @@ class DeviceServiceTest {
         dto.setDeviceId("POS-100");
         dto.setDeviceNumber("100");
 
-        when(deviceRepository.existsByDeviceId("POS-100")).thenReturn(true);
+        when(deviceRepository.existsByDeviceIdAndOrgId("POS-100", DEFAULT_ORG_ID)).thenReturn(true);
 
         assertThrows(IllegalArgumentException.class, () -> deviceService.createDevice(dto));
         verify(deviceRepository, never()).save(any());
@@ -153,8 +156,8 @@ class DeviceServiceTest {
         dto.setDeviceId("POS-100");
         dto.setDeviceNumber("100");
 
-        when(deviceRepository.existsByDeviceId("POS-100")).thenReturn(false);
-        when(deviceRepository.existsByDeviceNumber("100")).thenReturn(true);
+        when(deviceRepository.existsByDeviceIdAndOrgId("POS-100", DEFAULT_ORG_ID)).thenReturn(false);
+        when(deviceRepository.existsByDeviceNumberAndOrgId("100", DEFAULT_ORG_ID)).thenReturn(true);
 
         assertThrows(IllegalArgumentException.class, () -> deviceService.createDevice(dto));
         verify(deviceRepository, never()).save(any());
@@ -181,8 +184,8 @@ class DeviceServiceTest {
         patch.setIsActive(false);
 
         when(deviceRepository.findById(mockId)).thenReturn(Optional.of(mockDevice));
-        when(deviceRepository.existsByDeviceIdAndIdNot("POS-200", mockId)).thenReturn(false);
-        when(deviceRepository.existsByDeviceNumberAndIdNot("200", mockId)).thenReturn(false);
+        when(deviceRepository.existsByDeviceIdAndOrgIdAndIdNot("POS-200", DEFAULT_ORG_ID, mockId)).thenReturn(false);
+        when(deviceRepository.existsByDeviceNumberAndOrgIdAndIdNot("200", DEFAULT_ORG_ID, mockId)).thenReturn(false);
         when(deviceRepository.save(any(Device.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         Device updated = deviceService.updateDevice(mockId, patch);
@@ -203,7 +206,7 @@ class DeviceServiceTest {
         patch.setDeviceId("POS-DUPE");
 
         when(deviceRepository.findById(mockId)).thenReturn(Optional.of(mockDevice));
-        when(deviceRepository.existsByDeviceIdAndIdNot("POS-DUPE", mockId)).thenReturn(true);
+        when(deviceRepository.existsByDeviceIdAndOrgIdAndIdNot("POS-DUPE", DEFAULT_ORG_ID, mockId)).thenReturn(true);
 
         assertThrows(IllegalArgumentException.class, () -> deviceService.updateDevice(mockId, patch));
         verify(deviceRepository, never()).save(any());
@@ -215,7 +218,7 @@ class DeviceServiceTest {
         patch.setDeviceNumber("DUPE-NUM");
 
         when(deviceRepository.findById(mockId)).thenReturn(Optional.of(mockDevice));
-        when(deviceRepository.existsByDeviceNumberAndIdNot("DUPE-NUM", mockId)).thenReturn(true);
+        when(deviceRepository.existsByDeviceNumberAndOrgIdAndIdNot("DUPE-NUM", DEFAULT_ORG_ID, mockId)).thenReturn(true);
 
         assertThrows(IllegalArgumentException.class, () -> deviceService.updateDevice(mockId, patch));
         verify(deviceRepository, never()).save(any());

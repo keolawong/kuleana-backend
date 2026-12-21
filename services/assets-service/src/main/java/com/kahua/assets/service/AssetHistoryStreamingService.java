@@ -1,6 +1,7 @@
 package com.kahua.assets.service;
 
 import com.kahua.assets.dto.StreamEvent;
+import com.kahua.assets.security.AssetTenantUtil;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -36,7 +37,26 @@ public class AssetHistoryStreamingService {
         this.cashBankHistoryRepository = cashBankHistoryRepository;
     }
 
+    public void verifyAssetAccess(UUID assetId, String assetType) {
+        if ("CASH_BANK".equalsIgnoreCase(assetType) || "Cash Bank".equalsIgnoreCase(assetType)) {
+            cashBankRepository.findById(assetId).ifPresentOrElse(
+                    AssetTenantUtil::requireCashBankAccess,
+                    AssetTenantUtil::requireAuthentication
+            );
+        } else {
+            ticketBookRepository.findById(assetId).ifPresentOrElse(
+                    AssetTenantUtil::requireTicketBookAccess,
+                    AssetTenantUtil::requireAuthentication
+            );
+        }
+    }
+
     public List<AssetSearchDto> searchAssetsForHistory(String search) {
+        return searchAssetsForHistory(search, null);
+    }
+
+    public List<AssetSearchDto> searchAssetsForHistory(String search, String orgIdHeader) {
+        UUID effectiveOrgId = AssetTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         if (search == null || search.trim().isEmpty()) {
             return new java.util.ArrayList<>();
         }
@@ -47,6 +67,12 @@ public class AssetHistoryStreamingService {
         List<TicketBook> ticketBooks = ticketBookRepository.findAll(tbSpec);
         java.util.Set<UUID> seenTbIds = new java.util.HashSet<>();
         for (TicketBook tb : ticketBooks) {
+            if (effectiveOrgId != null) {
+                UUID tbOrgId = AssetTenantUtil.resolveOrgId(tb.getOperation(), tb.getShift(), tb.getGate());
+                if (!effectiveOrgId.equals(tbOrgId)) {
+                    continue;
+                }
+            }
             if (seenTbIds.add(tb.getTicketBookId())) {
                 AssetSearchDto dto = new AssetSearchDto();
                 dto.setAssetType(com.kahua.assets.dto.AssetType.TICKET_BOOK);
@@ -66,6 +92,12 @@ public class AssetHistoryStreamingService {
         List<com.kahua.assets.entity.CashBank> cashBanks = cashBankRepository.findAll(cbSpec);
         java.util.Set<UUID> seenCbIds = new java.util.HashSet<>();
         for (com.kahua.assets.entity.CashBank cb : cashBanks) {
+            if (effectiveOrgId != null) {
+                UUID cbOrgId = AssetTenantUtil.resolveOrgId(cb.getOperation(), cb.getShift(), cb.getGate());
+                if (!effectiveOrgId.equals(cbOrgId)) {
+                    continue;
+                }
+            }
             if (seenCbIds.add(cb.getCashBankId())) {
                 AssetSearchDto dto = new AssetSearchDto();
                 dto.setAssetType(com.kahua.assets.dto.AssetType.CASH_BANK);

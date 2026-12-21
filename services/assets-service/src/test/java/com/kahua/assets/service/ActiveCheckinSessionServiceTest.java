@@ -8,6 +8,7 @@ import com.kahua.assets.repository.ActiveCheckinSessionRepository;
 import com.kahua.assets.repository.GateRepository;
 import com.kahua.assets.repository.ShiftRepository;
 import jakarta.persistence.EntityNotFoundException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -15,6 +16,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.time.Instant;
 import java.util.List;
@@ -49,6 +54,8 @@ class ActiveCheckinSessionServiceTest {
 
     @BeforeEach
     void setUp() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("testuser", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
         gateId = UUID.randomUUID();
         shiftId = UUID.randomUUID();
 
@@ -75,7 +82,7 @@ class ActiveCheckinSessionServiceTest {
         when(activeCheckinSessionRepository.findByUsername("jsmith")).thenReturn(java.util.Collections.emptyList());
 
         UUID generatedId = UUID.randomUUID();
-        when(activeCheckinSessionRepository.save(any(ActiveCheckinSession.class))).thenAnswer(invocation -> {
+        when(activeCheckinSessionRepository.saveAndFlush(any(ActiveCheckinSession.class))).thenAnswer(invocation -> {
             ActiveCheckinSession entity = invocation.getArgument(0);
             entity.setSessionId(generatedId);
             return entity;
@@ -95,7 +102,7 @@ class ActiveCheckinSessionServiceTest {
         assertThat(result.getLastHeartbeatAt()).isNotNull();
 
         ArgumentCaptor<ActiveCheckinSession> captor = ArgumentCaptor.forClass(ActiveCheckinSession.class);
-        verify(activeCheckinSessionRepository).save(captor.capture());
+        verify(activeCheckinSessionRepository).saveAndFlush(captor.capture());
         ActiveCheckinSession saved = captor.getValue();
         assertThat(saved.getUsername()).isEqualTo("jsmith");
         assertThat(saved.getStatus()).isEqualTo("ACTIVE");
@@ -123,7 +130,7 @@ class ActiveCheckinSessionServiceTest {
         when(gateRepository.findById(gateId)).thenReturn(Optional.of(gate));
         when(shiftRepository.findById(shiftId)).thenReturn(Optional.of(shift));
         when(activeCheckinSessionRepository.findByUsername("jsmith")).thenReturn(List.of(existing));
-        when(activeCheckinSessionRepository.save(existing)).thenReturn(existing);
+        when(activeCheckinSessionRepository.saveAndFlush(existing)).thenReturn(existing);
 
         ActiveCheckinSessionDto result = activeCheckinSessionService.recordHeartbeat(requestDto);
 
@@ -132,7 +139,7 @@ class ActiveCheckinSessionServiceTest {
         assertThat(existing.getUserDisplayName()).isEqualTo("John Smith");
         assertThat(existing.getGate()).isEqualTo(gate);
         assertThat(existing.getShift()).isEqualTo(shift);
-        verify(activeCheckinSessionRepository).save(existing);
+        verify(activeCheckinSessionRepository).saveAndFlush(existing);
     }
 
     @Test
@@ -255,11 +262,49 @@ class ActiveCheckinSessionServiceTest {
         verify(activeCheckinSessionRepository, never()).save(any());
     }
 
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
+    }
+
     @Test
     void closeSession_WhenUsernameNullOrBlank_DoesNothing() {
         activeCheckinSessionService.closeSession(null);
         activeCheckinSessionService.closeSession("  ");
 
         verify(activeCheckinSessionRepository, never()).findByUsername(any());
+    }
+
+    @Test
+    void recordHeartbeat_WhenConcurrentInsertThrowsDataIntegrity_RetriesAndUpdates() {
+        ActiveCheckinSessionDto dto = ActiveCheckinSessionDto.builder()
+                .username("jsmith")
+                .gateId(gateId)
+                .shiftId(shiftId)
+                .userDisplayName("John Smith")
+                .build();
+
+        ActiveCheckinSession existing = ActiveCheckinSession.builder()
+                .sessionId(UUID.randomUUID())
+                .username("jsmith")
+                .gate(gate)
+                .shift(shift)
+                .status("ACTIVE")
+                .build();
+
+        when(gateRepository.findById(gateId)).thenReturn(Optional.of(gate));
+        when(shiftRepository.findById(shiftId)).thenReturn(Optional.of(shift));
+        when(activeCheckinSessionRepository.findByUsername("jsmith"))
+                .thenReturn(java.util.Collections.emptyList())
+                .thenReturn(List.of(existing));
+        when(activeCheckinSessionRepository.saveAndFlush(any(ActiveCheckinSession.class)))
+                .thenThrow(new DataIntegrityViolationException("duplicate key"))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        ActiveCheckinSessionDto result = activeCheckinSessionService.recordHeartbeat(dto);
+
+        assertThat(result.getUsername()).isEqualTo("jsmith");
+        assertThat(result.getStatus()).isEqualTo("ACTIVE");
+        verify(activeCheckinSessionRepository, times(2)).saveAndFlush(any(ActiveCheckinSession.class));
     }
 }

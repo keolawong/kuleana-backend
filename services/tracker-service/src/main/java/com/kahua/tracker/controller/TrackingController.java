@@ -18,7 +18,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kahua.tracker.entity.TrackingLandingZone;
 import com.kahua.tracker.repository.TrackingLandingZoneRepository;
 import com.kahua.tracker.service.CloudTasksService;
-import org.springframework.http.HttpStatus;
+import jakarta.validation.Valid;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 @RestController
@@ -34,46 +34,38 @@ public class TrackingController {
 
     @PostMapping
     @PreAuthorize("hasAnyRole('EDITOR', 'editor', 'ADMIN', 'admin', 'ASSET-WRITE', 'asset-write', 'PAGE_/DEPLOY', 'PAGE_/INVENTORY', 'PAGE_/RECONCILE')")
-    public ResponseEntity<Void> submitTrackingStatus(@RequestBody TrackingStatusRequest request) {
+    public ResponseEntity<Void> submitTrackingStatus(@Valid @RequestBody TrackingStatusRequest request) {
         String currentUser = SecurityContextHolder.getContext().getAuthentication().getName();
-        try {
-            TrackingLandingZone landingZone = TrackingLandingZone.builder()
-                    .payload(objectMapper.valueToTree(request))
-                    .originalUser(currentUser)
-                    .status("LANDED")
-                    .build();
-            landingZoneRepository.save(landingZone);
-            cloudTasksService.enqueueLandingZoneTask(landingZone.getId());
-            return ResponseEntity.accepted().build();
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-        }
+        TrackingLandingZone landingZone = TrackingLandingZone.builder()
+                .payload(objectMapper.valueToTree(request))
+                .originalUser(currentUser)
+                .status("LANDED")
+                .build();
+        landingZoneRepository.save(landingZone);
+        cloudTasksService.enqueueLandingZoneTask(landingZone.getId());
+        return ResponseEntity.accepted().build();
     }
 
     @PostMapping("/bulk")
     @PreAuthorize("hasAnyRole('EDITOR', 'editor', 'ADMIN', 'admin', 'ASSET-WRITE', 'asset-write', 'PAGE_/DEPLOY', 'PAGE_/INVENTORY', 'PAGE_/RECONCILE')")
-    public ResponseEntity<Void> submitBulkTrackingStatus(@RequestBody List<TrackingStatusRequest> requests) {
+    public ResponseEntity<Void> submitBulkTrackingStatus(@Valid @RequestBody List<@Valid TrackingStatusRequest> requests) {
         if (requests == null || requests.isEmpty()) {
             return ResponseEntity.badRequest().build();
         }
         String currentUser = SecurityContextHolder.getContext().getAuthentication().getName();
-        try {
-            List<TrackingLandingZone> landingZones = new java.util.ArrayList<>(requests.size());
-            for (TrackingStatusRequest req : requests) {
-                landingZones.add(TrackingLandingZone.builder()
-                        .payload(objectMapper.valueToTree(req))
-                        .originalUser(currentUser)
-                        .status("LANDED")
-                        .build());
-            }
-            List<TrackingLandingZone> saved = landingZoneRepository.saveAll(landingZones);
-            for (TrackingLandingZone record : saved) {
-                cloudTasksService.enqueueLandingZoneTask(record.getId());
-            }
-            return ResponseEntity.accepted().build();
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
+        List<TrackingLandingZone> landingZones = new java.util.ArrayList<>(requests.size());
+        for (TrackingStatusRequest req : requests) {
+            landingZones.add(TrackingLandingZone.builder()
+                    .payload(objectMapper.valueToTree(req))
+                    .originalUser(currentUser)
+                    .status("LANDED")
+                    .build());
         }
+        List<TrackingLandingZone> saved = landingZoneRepository.saveAll(landingZones);
+        for (TrackingLandingZone record : saved) {
+            cloudTasksService.enqueueLandingZoneTask(record.getId());
+        }
+        return ResponseEntity.accepted().build();
     }
 
     @GetMapping

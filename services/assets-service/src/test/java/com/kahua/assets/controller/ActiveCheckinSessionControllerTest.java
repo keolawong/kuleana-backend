@@ -116,7 +116,7 @@ class ActiveCheckinSessionControllerTest {
                 .status("ACTIVE")
                 .build();
 
-        when(activeCheckinSessionService.getActiveSessions()).thenReturn(List.of(s1));
+        when(activeCheckinSessionService.getActiveSessions(null)).thenReturn(List.of(s1));
 
         mockMvc.perform(get("/api/check-in/sessions/active"))
                 .andExpect(status().isOk())
@@ -124,12 +124,12 @@ class ActiveCheckinSessionControllerTest {
                 .andExpect(jsonPath("$[0].gateName").value("Gate 1"))
                 .andExpect(jsonPath("$[0].status").value("ACTIVE"));
 
-        verify(activeCheckinSessionService).getActiveSessions();
+        verify(activeCheckinSessionService).getActiveSessions(null);
     }
 
     @Test
     void testGetActiveSessions_BarePrefix() throws Exception {
-        when(activeCheckinSessionService.getActiveSessions()).thenReturn(List.of());
+        when(activeCheckinSessionService.getActiveSessions(null)).thenReturn(List.of());
 
         mockMvc.perform(get("/check-in/sessions/active"))
                 .andExpect(status().isOk())

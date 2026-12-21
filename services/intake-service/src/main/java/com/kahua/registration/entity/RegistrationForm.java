@@ -79,6 +79,15 @@ public class RegistrationForm {
     @Column(name = "updated_at_utc", nullable = false)
     private OffsetDateTime updatedAtUtc;
 
+    @Transient
+    private Integer publishedVersion;
+
+    @Transient
+    private Boolean hasDraft;
+
+    @Transient
+    private Long submissionCount;
+
     @PrePersist
     protected void onCreate() {
         OffsetDateTime now = OffsetDateTime.now();

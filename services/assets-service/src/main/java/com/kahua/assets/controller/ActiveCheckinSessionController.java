@@ -2,6 +2,7 @@ package com.kahua.assets.controller;
 
 import com.kahua.assets.dto.ActiveCheckinSessionDto;
 import com.kahua.assets.service.ActiveCheckinSessionService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -20,14 +21,15 @@ public class ActiveCheckinSessionController {
 
     @PostMapping("/heartbeat")
     @PreAuthorize("hasAnyRole('VIEWER', 'viewer', 'EDITOR', 'editor', 'ADMIN', 'admin', 'ASSET-READ', 'asset-read', 'ASSET-WRITE', 'asset-write', 'PAGE_/RECONCILE', 'PAGE_/VIEWER', 'PAGE_/reconcile', 'PAGE_/viewer')")
-    public ResponseEntity<ActiveCheckinSessionDto> heartbeat(@RequestBody ActiveCheckinSessionDto dto) {
+    public ResponseEntity<ActiveCheckinSessionDto> heartbeat(@Valid @RequestBody ActiveCheckinSessionDto dto) {
         return ResponseEntity.ok(activeCheckinSessionService.recordHeartbeat(dto));
     }
 
     @GetMapping("/active")
     @PreAuthorize("hasAnyRole('VIEWER', 'viewer', 'EDITOR', 'editor', 'ADMIN', 'admin', 'ASSET-READ', 'asset-read', 'ASSET-WRITE', 'asset-write', 'PAGE_/RECONCILE', 'PAGE_/VIEWER', 'PAGE_/reconcile', 'PAGE_/viewer')")
-    public ResponseEntity<List<ActiveCheckinSessionDto>> getActiveSessions() {
-        return ResponseEntity.ok(activeCheckinSessionService.getActiveSessions());
+    public ResponseEntity<List<ActiveCheckinSessionDto>> getActiveSessions(
+            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader) {
+        return ResponseEntity.ok(activeCheckinSessionService.getActiveSessions(orgIdHeader));
     }
 
     @PostMapping("/close")

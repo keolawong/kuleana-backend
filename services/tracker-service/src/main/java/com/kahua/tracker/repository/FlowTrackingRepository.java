@@ -12,6 +12,7 @@ import java.util.UUID;
 public interface FlowTrackingRepository extends JpaRepository<FlowTracking, UUID>, JpaSpecificationExecutor<FlowTracking> {
     Optional<FlowTracking> findByExternalId(UUID externalId);
     Optional<FlowTracking> findByExternalIdAndParentIdIsNull(UUID externalId);
+    Optional<FlowTracking> findByLandingZoneId(UUID landingZoneId);
     java.util.List<FlowTracking> findByParentId(UUID parentId);
     java.util.List<FlowTracking> findByParentIdOrderByCreatedAtAsc(UUID parentId);
 }

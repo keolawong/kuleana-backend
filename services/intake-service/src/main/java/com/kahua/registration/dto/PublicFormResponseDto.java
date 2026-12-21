@@ -26,6 +26,7 @@ public class PublicFormResponseDto {
     private String detailsHtml;
     private FormMode formMode;
     private String externalEventId;
+    private UUID tournamentId;
     private String eventTimezone;
     private OffsetDateTime goLiveAtUtc;
     private Boolean isActive;

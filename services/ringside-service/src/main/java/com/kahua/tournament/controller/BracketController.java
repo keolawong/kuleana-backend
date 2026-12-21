@@ -72,16 +72,53 @@ public class BracketController {
         UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
         DivisionRun bracket = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Bracket not found"));
-        List<CompetitorEntry> competitors = competitorEntryRepository.findByDivisionRunIdOrderBySeedAsc(divisionRunId);
-        List<MatchOrHeat> matches = matchOrHeatRepository
-            .findByDivisionRunIdOrderByMatchOrderAscRoundNumberAscPositionInRoundAsc(divisionRunId);
-        List<BracketResult> results = bracketResultService.getResultsForBracket(orgId, divisionRunId);
-        return ResponseEntity.ok(Map.of(
-            "bracket", bracket,
-            "competitors", competitors,
-            "matches", matches,
-            "results", results
-        ));
+        return ResponseEntity.ok(bracketService.buildRichDivisionPayload(orgId, bracket, false));
+    }
+
+    @PostMapping("/brackets/{divisionRunId}/matches/{matchId}/advance")
+    public ResponseEntity<Map<String, Object>> advanceMatch(
+        @PathVariable UUID divisionRunId,
+        @PathVariable UUID matchId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody Map<String, Object> body,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID winnerPersonId = body.get("winnerPersonId") != null && !String.valueOf(body.get("winnerPersonId")).isBlank()
+            ? UUID.fromString(String.valueOf(body.get("winnerPersonId")))
+            : null;
+        boolean isDq = Boolean.TRUE.equals(body.get("isDq"));
+        boolean isMedicalForfeit = Boolean.TRUE.equals(body.get("isMedicalForfeit"));
+        return ResponseEntity.ok(
+            bracketService.advanceMatch(orgId, divisionRunId, matchId, winnerPersonId, isDq, isMedicalForfeit)
+        );
+    }
+
+    @GetMapping({
+        "/brackets/{divisionRunId}/standings",
+        "/{tournamentId}/divisions/{divisionRunId}/standings"
+    })
+    public ResponseEntity<Map<String, Object>> getGroupStandings(
+        @PathVariable(required = false) UUID tournamentId,
+        @PathVariable UUID divisionRunId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(bracketService.computeGroupStandings(orgId, divisionRunId, false));
+    }
+
+    @PostMapping("/brackets/{divisionRunId}/advance-top-k")
+    public ResponseEntity<DivisionRun> advanceGroupTopK(
+        @PathVariable UUID divisionRunId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody(required = false) Map<String, Object> body,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        Integer topK = body != null && body.get("topK") instanceof Number n ? n.intValue() : null;
+        String targetBracketType = body != null ? (String) body.get("bracketType") : null;
+        return ResponseEntity.ok(bracketService.advanceGroupTopKToBracket(orgId, divisionRunId, topK, targetBracketType));
     }
 
     @PutMapping("/brackets/{divisionRunId}")
@@ -202,5 +239,64 @@ public class BracketController {
         List<String> rawIds = (List<String>) body.getOrDefault("competitorIds", List.of());
         List<UUID> orderedIds = rawIds.stream().map(UUID::fromString).toList();
         return ResponseEntity.ok(bracketService.reseedBracket(orgId, divisionRunId, orderedIds));
+    }
+
+    @PostMapping("/brackets/{runId}/swap-slots")
+    public ResponseEntity<Map<String, Object>> swapRound1Slots(
+        @PathVariable UUID runId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody Map<String, Object> body,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID actorId = resolveActorId(auth);
+        UUID match1Id = UUID.fromString(String.valueOf(body.get("match1Id")));
+        UUID match2Id = UUID.fromString(String.valueOf(body.get("match2Id")));
+        int side1 = ((Number) body.get("side1")).intValue();
+        int side2 = ((Number) body.get("side2")).intValue();
+        return ResponseEntity.ok(bracketService.swapRound1Slots(orgId, runId, match1Id, side1, match2Id, side2, actorId));
+    }
+
+    @PostMapping("/brackets/{runId}/reassign-competitor")
+    public ResponseEntity<Map<String, Object>> reassignCompetitor(
+        @PathVariable UUID runId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody Map<String, Object> body,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID actorId = resolveActorId(auth);
+        UUID personId = UUID.fromString(String.valueOf(body.get("personId")));
+        UUID targetRunId = UUID.fromString(String.valueOf(body.get("targetDivisionRunId")));
+        return ResponseEntity.ok(bracketService.reassignCompetitor(orgId, runId, personId, targetRunId, actorId));
+    }
+
+    @GetMapping("/brackets/{runId}/audit-log")
+    public ResponseEntity<?> getAuditLog(
+        @PathVariable UUID runId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(bracketService.getAuditLog(orgId, runId));
+    }
+
+    @PostMapping("/brackets/{runId}/acknowledge-reseed")
+    public ResponseEntity<DivisionRun> acknowledgeReseed(
+        @PathVariable UUID runId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(bracketService.acknowledgeReseedNotice(orgId, runId));
+    }
+
+    private static UUID resolveActorId(Authentication auth) {
+        if (auth == null || auth.getName() == null) return null;
+        try {
+            return UUID.fromString(auth.getName());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 }

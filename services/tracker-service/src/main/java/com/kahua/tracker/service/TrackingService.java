@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -124,6 +125,19 @@ public class TrackingService {
 
     @Transactional
     public TrackingStatusResponse processTrackingStatusAsync(TrackingStatusRequest request, String currentUser) {
+        return processTrackingStatusAsync(request, currentUser, null);
+    }
+
+    @Transactional
+    public TrackingStatusResponse processTrackingStatusAsync(TrackingStatusRequest request, String currentUser, UUID landingZoneId) {
+        if (landingZoneId != null) {
+            Optional<FlowTracking> existingByLz = flowTrackingRepository.findByLandingZoneId(landingZoneId);
+            if (existingByLz.isPresent()) {
+                FlowTracking existing = existingByLz.get();
+                List<FlowStepTracking> existingSteps = flowStepTrackingRepository.findByFlowTrackingIdIn(List.of(existing.getId()));
+                return mapToTrackingStatusResponse(existing, existingSteps, request != null ? request.getFlowName() : null, null);
+            }
+        }
 
         // 1. Pre-Processing Fail-Fast Validation on Application
         Application application = getApplicationByName(request.getApplicationName());
@@ -140,29 +154,28 @@ public class TrackingService {
 
         // Check if this is an Asset-Action (Child) process with externalId
         if (CHILD_FLOW_NAME.equalsIgnoreCase(requestedFlowName) && request.getExternalId() != null) {
-            return processChildAssetAction(request, application, currentUser);
+            return processChildAssetAction(request, application, currentUser, landingZoneId);
         }
 
         // Check if this is an explicit Asset-Lifecycle (Parent) process
         if (PARENT_FLOW_NAME.equalsIgnoreCase(requestedFlowName) && request.getExternalId() != null) {
-            return processParentAssetLifecycle(request, application, currentUser);
+            return processParentAssetLifecycle(request, application, currentUser, landingZoneId);
         }
 
         // Generic Flow Processing
-        return processGenericFlow(request, application, requestedFlowName, currentUser);
+        return processGenericFlow(request, application, requestedFlowName, currentUser, landingZoneId);
     }
 
-    private TrackingStatusResponse processChildAssetAction(TrackingStatusRequest request, Application application, String currentUser) {
+    private TrackingStatusResponse processChildAssetAction(TrackingStatusRequest request, Application application, String currentUser, UUID landingZoneId) {
         // 1. Resolve Child Flow & Steps
         Flow childFlow = getFlowByFlowNameAndApplicationId(CHILD_FLOW_NAME, application.getId(), application.getName());
 
         Map<String, FlowStep> resolvedSteps = resolveSteps(request.getSteps(), childFlow);
 
-        // 2. Resolve or Create Parent Lifecycle Tracking
+        // 2. Resolve or Create Parent Lifecycle Tracking (with concurrent insert retry)
         Flow parentFlow = getFlowByFlowNameAndApplicationId(PARENT_FLOW_NAME, application.getId(), application.getName());
 
-        FlowTracking parentTracking = flowTrackingRepository.findByExternalIdAndParentIdIsNull(request.getExternalId())
-                .orElseGet(() -> createInitialParentTracking(request, parentFlow, currentUser));
+        FlowTracking parentTracking = resolveOrCreateParentTracking(request, parentFlow, currentUser, null);
 
         // 3. Update Parent Lifecycle Status if specified
         if (request.getParentStatus() != null && !request.getParentStatus().isBlank()) {
@@ -197,6 +210,7 @@ public class TrackingService {
                 .type(request.getType() != null ? request.getType() : parentTracking.getType())
                 .sessionId(request.getSessionId())
                 .gateId(request.getGateId())
+                .landingZoneId(landingZoneId)
                 .createdBy(currentUser)
                 .updatedBy(currentUser)
                 .build();
@@ -208,26 +222,31 @@ public class TrackingService {
         return mapToTrackingStatusResponse(childTracking, savedSteps, CHILD_FLOW_NAME, null);
     }
 
-    private TrackingStatusResponse processParentAssetLifecycle(TrackingStatusRequest request, Application application, String currentUser) {
+    private FlowTracking resolveOrCreateParentTracking(TrackingStatusRequest request, Flow parentFlow, String currentUser, UUID landingZoneId) {
+        Optional<FlowTracking> existing = flowTrackingRepository.findByExternalIdAndParentIdIsNull(request.getExternalId());
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        try {
+            return createInitialParentTracking(request, parentFlow, currentUser, landingZoneId);
+        } catch (DataIntegrityViolationException ex) {
+            return flowTrackingRepository.findByExternalIdAndParentIdIsNull(request.getExternalId())
+                    .orElseThrow(() -> ex);
+        }
+    }
+
+    private TrackingStatusResponse processParentAssetLifecycle(TrackingStatusRequest request, Application application, String currentUser, UUID landingZoneId) {
         Flow parentFlow = getFlowByFlowNameAndApplicationId(PARENT_FLOW_NAME, application.getId(), application.getName());
 
         String parentStatus = request.getStatus() != null ? request.getStatus().toUpperCase() : "ACTIVE";
-        FlowTracking parentTracking = flowTrackingRepository.findByExternalIdAndParentIdIsNull(request.getExternalId())
-                .orElseGet(() -> {
-                    FlowTracking newParent = FlowTracking.builder()
-                            .flowId(parentFlow.getId())
-                            .externalId(request.getExternalId())
-                            .status(parentStatus)
-                            .type(request.getType())
-                            .createdBy(currentUser)
-                            .updatedBy(currentUser)
-                            .build();
-                    return flowTrackingRepository.save(newParent);
-                });
+        FlowTracking parentTracking = resolveOrCreateParentTracking(request, parentFlow, currentUser, landingZoneId);
 
         parentTracking.setStatus(parentStatus);
         if (request.getType() != null) {
             parentTracking.setType(request.getType());
+        }
+        if (landingZoneId != null && parentTracking.getLandingZoneId() == null) {
+            parentTracking.setLandingZoneId(landingZoneId);
         }
         parentTracking.setUpdatedBy(currentUser);
         parentTracking = flowTrackingRepository.save(parentTracking);
@@ -238,7 +257,7 @@ public class TrackingService {
         return mapToTrackingStatusResponse(parentTracking, savedSteps, PARENT_FLOW_NAME, null);
     }
 
-    private TrackingStatusResponse processGenericFlow(TrackingStatusRequest request, Application application, String flowName, String currentUser) {
+    private TrackingStatusResponse processGenericFlow(TrackingStatusRequest request, Application application, String flowName, String currentUser, UUID landingZoneId) {
         Flow flow = getFlowByFlowNameAndApplicationId(flowName, application.getId(), application.getName());
 
         Map<String, FlowStep> resolvedSteps = resolveSteps(request.getSteps(), flow);
@@ -255,6 +274,9 @@ public class TrackingService {
             flowTracking.setType(request.getType());
             flowTracking.setSessionId(request.getSessionId());
             flowTracking.setGateId(request.getGateId());
+            if (landingZoneId != null && flowTracking.getLandingZoneId() == null) {
+                flowTracking.setLandingZoneId(landingZoneId);
+            }
             flowTracking.setUpdatedBy(currentUser);
         } else {
             flowTracking = FlowTracking.builder()
@@ -264,6 +286,7 @@ public class TrackingService {
                     .type(request.getType())
                     .sessionId(request.getSessionId())
                     .gateId(request.getGateId())
+                    .landingZoneId(landingZoneId)
                     .createdBy(currentUser)
                     .updatedBy(currentUser)
                     .build();
@@ -275,13 +298,14 @@ public class TrackingService {
         return mapToTrackingStatusResponse(flowTracking, savedSteps, flowName, null);
     }
 
-    private FlowTracking createInitialParentTracking(TrackingStatusRequest request, Flow parentFlow, String currentUser) {
+    private FlowTracking createInitialParentTracking(TrackingStatusRequest request, Flow parentFlow, String currentUser, UUID landingZoneId) {
         String initialStatus = request.getParentStatus() != null ? request.getParentStatus().toUpperCase() : "ACTIVE";
         FlowTracking parentTracking = FlowTracking.builder()
                 .flowId(parentFlow.getId())
                 .externalId(request.getExternalId())
                 .status(initialStatus)
                 .type(request.getType())
+                .landingZoneId(landingZoneId)
                 .createdBy(currentUser)
                 .updatedBy(currentUser)
                 .build();

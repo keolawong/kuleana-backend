@@ -27,6 +27,7 @@ public class RegistrationRoleService {
     private final RegistrationUserRoleRepository userRoleRepository;
     private final RegistrationRoleLinkRepository roleLinkRepository;
     private final ObjectMapper objectMapper;
+    private final IntakeTrackingService trackingService;
 
     public String resolveEffectiveEventKey(RegistrationForm form) {
         if (form.getExternalEventId() != null && !form.getExternalEventId().isBlank()) {
@@ -290,7 +291,10 @@ public class RegistrationRoleService {
                 .isDefault(Boolean.TRUE.equals(req.getIsDefault()))
                 .build();
 
-        return toRoleDto(roleRepository.save(role));
+        RegistrationRole saved = roleRepository.save(role);
+        trackingService.recordAdminEvent(orgId, form.getId(), null, "role.created",
+                "ROLE", saved.getId().toString(), null, objectMapper.valueToTree(toRoleDto(saved)), null);
+        return toRoleDto(saved);
     }
 
     @Transactional
@@ -300,6 +304,7 @@ public class RegistrationRoleService {
         if (!role.getOrgId().equals(orgId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Role belongs to another organization");
         }
+        JsonNode before = objectMapper.valueToTree(toRoleDto(role));
 
         if (req.getCode() != null && !req.getCode().isBlank()) {
             String normalizedCode = req.getCode().trim().toUpperCase(Locale.ROOT);
@@ -323,7 +328,11 @@ public class RegistrationRoleService {
             role.setIsDefault(req.getIsDefault());
         }
 
-        return toRoleDto(roleRepository.save(role));
+        RegistrationRole saved = roleRepository.save(role);
+        RegistrationRoleDto afterDto = toRoleDto(saved);
+        trackingService.recordAdminEvent(orgId, null, null, "role.updated",
+                "ROLE", saved.getId().toString(), before, objectMapper.valueToTree(afterDto), null);
+        return afterDto;
     }
 
     @Transactional
@@ -333,8 +342,11 @@ public class RegistrationRoleService {
         if (!role.getOrgId().equals(orgId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Role belongs to another organization");
         }
+        JsonNode before = objectMapper.valueToTree(toRoleDto(role));
         // Only deletes role and cascades registration_user_roles; submissions and signed agreements remain untouched.
         roleRepository.delete(role);
+        trackingService.recordAdminEvent(orgId, null, null, "role.deleted",
+                "ROLE", roleId.toString(), before, null, null);
     }
 
     @Transactional(readOnly = true)
@@ -366,6 +378,8 @@ public class RegistrationRoleService {
         userRoleRepository.flush();
 
         if (rolesToAssign.isEmpty()) {
+            trackingService.recordAdminEvent(orgId, form.getId(), null, "user_roles.set",
+                    "USER_ROLE", accountUserId, null, objectMapper.createArrayNode(), null);
             return List.of();
         }
 
@@ -379,9 +393,12 @@ public class RegistrationRoleService {
                     .assignedByUserId(adminUserId)
                     .build());
         }
-        return userRoleRepository.saveAll(saved).stream()
+        List<RegistrationUserRoleDto> result = userRoleRepository.saveAll(saved).stream()
                 .map(this::toUserRoleDto)
                 .toList();
+        trackingService.recordAdminEvent(orgId, form.getId(), null, "user_roles.set",
+                "USER_ROLE", accountUserId, null, objectMapper.valueToTree(result.stream().map(RegistrationUserRoleDto::getRoleCode).toList()), null);
+        return result;
     }
 
     @Transactional(readOnly = true)
@@ -415,7 +432,10 @@ public class RegistrationRoleService {
                 .isActive(req.getIsActive() != null ? req.getIsActive() : true)
                 .build();
 
-        return toRoleLinkDto(roleLinkRepository.save(link));
+        RegistrationRoleLinkDto created = toRoleLinkDto(roleLinkRepository.save(link));
+        trackingService.recordAdminEvent(orgId, form.getId(), null, "role_link.created",
+                "ROLE_LINK", created.getId().toString(), null, objectMapper.valueToTree(created), null);
+        return created;
     }
 
     @Transactional
@@ -425,6 +445,7 @@ public class RegistrationRoleService {
         if (!link.getOrgId().equals(orgId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Role link belongs to another organization");
         }
+        JsonNode before = objectMapper.valueToTree(toRoleLinkDto(link));
 
         if (req.getLabel() != null && !req.getLabel().isBlank()) {
             link.setLabel(req.getLabel().trim());
@@ -439,7 +460,10 @@ public class RegistrationRoleService {
             link.setIsActive(req.getIsActive());
         }
 
-        return toRoleLinkDto(roleLinkRepository.save(link));
+        RegistrationRoleLinkDto updated = toRoleLinkDto(roleLinkRepository.save(link));
+        trackingService.recordAdminEvent(orgId, link.getForm().getId(), null, "role_link.updated",
+                "ROLE_LINK", updated.getId().toString(), before, objectMapper.valueToTree(updated), null);
+        return updated;
     }
 
     @Transactional
@@ -449,7 +473,10 @@ public class RegistrationRoleService {
         if (!link.getOrgId().equals(orgId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Role link belongs to another organization");
         }
+        UUID formId = link.getForm().getId();
         roleLinkRepository.delete(link);
+        trackingService.recordAdminEvent(orgId, formId, null, "role_link.deleted",
+                "ROLE_LINK", linkId.toString(), null, null, null);
     }
 
     private RegistrationForm requireFormForOrg(UUID orgId, UUID formId) {

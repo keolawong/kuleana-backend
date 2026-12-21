@@ -34,6 +34,8 @@ public class AdminFormCreateRequestDto {
     @NotBlank(message = "An event or operation must be selected")
     private String externalEventId;
 
+    private UUID tournamentId;
+
     private String eventTimezone;
 
     private OffsetDateTime goLiveAtUtc;

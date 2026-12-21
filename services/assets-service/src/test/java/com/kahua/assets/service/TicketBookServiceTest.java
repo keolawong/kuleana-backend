@@ -7,12 +7,16 @@ import com.kahua.assets.entity.Shift;
 import com.kahua.assets.entity.TicketBook;
 import com.kahua.assets.repository.*;
 import jakarta.persistence.EntityNotFoundException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.util.List;
 import java.util.Optional;
@@ -42,6 +46,8 @@ class TicketBookServiceTest {
 
     @BeforeEach
     void setUp() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("ticket-user", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
         mockBookId = UUID.randomUUID();
         mockBook = new TicketBook();
         mockBook.setTicketBookId(mockBookId);
@@ -49,6 +55,11 @@ class TicketBookServiceTest {
         mockBook.setStartNum(100);
         mockBook.setEndNum(200);
         mockBook.setStatus("ASSIGNED");
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -415,5 +426,24 @@ class TicketBookServiceTest {
         assertThatThrownBy(() -> ticketBookService.createTicketBooks(List.of(dto)))
                 .isInstanceOf(EntityNotFoundException.class)
                 .hasMessageContaining("Operation not found with id: " + opId);
+    }
+
+    @Test
+    void splitTicketBooks_shouldRejectCrossTenantBook() {
+        UUID otherOrgId = UUID.randomUUID();
+        UUID callerOrgId = UUID.randomUUID();
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("user", null, List.of(new SimpleGrantedAuthority("ORG_" + callerOrgId))));
+
+        Operation otherOp = new Operation();
+        otherOp.setOperationId(UUID.randomUUID());
+        otherOp.setOrgId(otherOrgId);
+        mockBook.setOperation(otherOp);
+
+        when(ticketBookRepository.findById(mockBookId)).thenReturn(Optional.of(mockBook));
+
+        assertThatThrownBy(() -> ticketBookService.splitTicketBooks(List.of(mockBookId)))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("Access denied to organization");
     }
 }

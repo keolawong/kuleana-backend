@@ -4,7 +4,6 @@ dependencies {
     implementation 'org.apache.tomcat.embed:tomcat-embed-core:11.0.22'
     implementation 'org.apache.tomcat.embed:tomcat-embed-el:11.0.22'
     implementation 'org.apache.tomcat.embed:tomcat-embed-websocket:11.0.22'
-    implementation 'org.postgresql:postgresql:42.7.12'
     implementation 'tools.jackson.core:jackson-databind:3.1.4'
     implementation 'tools.jackson.core:jackson-core:3.1.4'
     implementation 'com.fasterxml.jackson.core:jackson-core:2.21.4'

@@ -1,8 +1,11 @@
 package com.kuleanasystems.auth.controller;
 
+import com.kuleanasystems.auth.dto.ChangePasswordRequest;
 import com.kuleanasystems.auth.dto.LoginRequest;
 import com.kuleanasystems.auth.dto.RegistrationRequest;
+import com.kuleanasystems.auth.dto.ResetPasswordRequest;
 import com.kuleanasystems.auth.entity.Role;
+import com.kuleanasystems.auth.entity.RolePage;
 import com.kuleanasystems.auth.entity.User;
 import com.kuleanasystems.auth.entity.UserApplication;
 import com.kuleanasystems.auth.entity.UserRole;
@@ -26,6 +29,7 @@ import com.kuleanasystems.auth.service.UserAuthCacheService;
 import com.kuleanasystems.security.JwtTokenProvider;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -40,7 +44,9 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -102,7 +108,7 @@ public class AuthController {
     @Autowired
     private com.kuleanasystems.auth.service.CaptchaVerificationService captchaVerificationService;
 
-    @org.springframework.beans.factory.annotation.Value("${security.captcha.turnstile.site-key:1x00000000000000000000AA}")
+    @org.springframework.beans.factory.annotation.Value("${security.captcha.turnstile.site-key:}")
     private String turnstileSiteKey;
 
     @GetMapping("/registration-config")
@@ -229,13 +235,13 @@ public class AuthController {
             body.put("lastName", user.getLastName());
             body.put("forcePasswordChange", user.getForcePasswordChange());
 
-            List<String> apps = new ArrayList<>();
-            if (userApplicationRepository != null) {
-                apps = userApplicationRepository.findByUserId(user.getId()).stream()
-                        .filter(ua -> "active".equalsIgnoreCase(ua.getStatus()))
-                        .map(UserApplication::getAppName)
-                        .collect(Collectors.toList());
-            }
+            List<UserApplication> userApps = userApplicationRepository != null
+                    ? userApplicationRepository.findByUserId(user.getId())
+                    : List.of();
+            List<String> apps = userApps.stream()
+                    .filter(ua -> "active".equalsIgnoreCase(ua.getStatus()))
+                    .map(UserApplication::getAppName)
+                    .collect(Collectors.toList());
             if (apps.isEmpty() && roles != null) {
                 Set<String> inferred = new HashSet<>();
                 String[] roleArray = roles.split(",");
@@ -245,17 +251,13 @@ public class AuthController {
                     if (rLower.contains("asset")) inferred.add("assets");
                     if (rLower.contains("viewer") || rLower.contains("editor") || rLower.equals("owner") || rLower.equals("role_owner")) inferred.add("tracker");
                 }
-                if ("keolawong".equalsIgnoreCase(user.getUsername())) {
-                    inferred.add("admin");
-                    inferred.add("assets");
-                }
                 apps = new ArrayList<>(inferred);
             }
             body.put("apps", apps);
             body.put("isSuperAdmin", isSuper);
             body.put("adminScopes", adminScopes);
             if (userApplicationRepository != null) {
-                List<Map<String, Object>> appDetails = userApplicationRepository.findByUserId(user.getId()).stream()
+                List<Map<String, Object>> appDetails = userApps.stream()
                         .map(ua -> Map.<String, Object>of(
                                 "appName", ua.getAppName(),
                                 "status", ua.getStatus(),
@@ -387,7 +389,7 @@ public class AuthController {
 
             if (targetOrg != null) {
                 if (Boolean.FALSE.equals(targetOrg.getAllowPublicRegistration())) {
-                    throw new RuntimeException("Public registration is disabled for this organization.");
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Public registration is disabled for this organization.");
                 }
 
                 userOrganizationRepository.save(UserOrganization.builder()
@@ -695,72 +697,96 @@ public class AuthController {
     }
 
     @PostMapping("/reset-password")
-    public ResponseEntity<?> resetPassword(@RequestBody Map<String, Object> request) {
-        String username = (String) request.get("username");
-        String newPassword = (String) request.get("newPassword");
-        @SuppressWarnings("unchecked")
-        List<Map<String, String>> answers = (List<Map<String, String>>) request.get("answers");
+    public ResponseEntity<?> resetPassword(@Valid @RequestBody ResetPasswordRequest request) {
+        String username = request.getUsername().trim();
+        String newPassword = request.getNewPassword();
 
         User user = userRepository.findByUsername(username).orElse(null);
         if (user == null) {
-            return ResponseEntity.badRequest().body("User not found");
+            return ResponseEntity.badRequest().body(Map.of("message", "Failed to verify security questions."));
+        }
+
+        // Permanently locked accounts (lockoutRound >= 3) must be unlocked by an administrator
+        if (user.getLockoutRound() != null && user.getLockoutRound() >= 3) {
+            return ResponseEntity.status(HttpStatus.LOCKED)
+                    .body(Map.of("message", "Account is permanently locked. Please contact an administrator."));
         }
 
         List<UserSecurityQuestion> allQuestions = userSecurityQuestionRepository.findByUserId(user.getId());
+        Map<String, UserSecurityQuestion> storedByNormalizedQuestion = new HashMap<>();
+        for (UserSecurityQuestion usq : allQuestions) {
+            if (usq.getQuestion() != null) {
+                storedByNormalizedQuestion.putIfAbsent(usq.getQuestion().trim().toLowerCase(), usq);
+            }
+        }
 
-        int correctCount = 0;
-        if (answers != null) {
-            for (Map<String, String> answerDto : answers) {
-                String q = answerDto.get("question");
-                String a = answerDto.get("answer") != null ? answerDto.get("answer").toLowerCase() : "";
-
-                for (UserSecurityQuestion usq : allQuestions) {
-                    if (usq.getQuestion().equals(q) && passwordEncoder.matches(a, usq.getAnswerHash())) {
-                        correctCount++;
-                        break;
-                    }
+        Set<String> matchedDistinctQuestions = new HashSet<>();
+        if (request.getAnswers() != null) {
+            for (ResetPasswordRequest.SecurityAnswerDto answerDto : request.getAnswers()) {
+                if (answerDto == null || !StringUtils.hasText(answerDto.getQuestion()) || !StringUtils.hasText(answerDto.getAnswer())) {
+                    continue;
+                }
+                String normalizedQ = answerDto.getQuestion().trim().toLowerCase();
+                if (matchedDistinctQuestions.contains(normalizedQ)) {
+                    continue;
+                }
+                UserSecurityQuestion stored = storedByNormalizedQuestion.get(normalizedQ);
+                if (stored != null && passwordEncoder.matches(answerDto.getAnswer().trim().toLowerCase(), stored.getAnswerHash())) {
+                    matchedDistinctQuestions.add(normalizedQ);
                 }
             }
         }
 
-        if (correctCount < 2) {
+        if (matchedDistinctQuestions.size() < 2) {
             authService.handleFailedLogin(username);
-            return ResponseEntity.badRequest().body("Failed to verify security questions.");
+            return ResponseEntity.badRequest().body(Map.of("message", "Failed to verify security questions."));
         }
 
         try {
             PasswordValidator.validate(newPassword, user.getUsername(), user.getFirstName(), user.getLastName());
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(e.getMessage());
+            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
         }
 
         user.setPasswordHash(passwordEncoder.encode(newPassword));
         user.setFailedLoginAttempts(0);
-        user.setLockoutRound(0);
-        user.setAccountLockedUntil(null);
+        // Never clear lockoutRound if >= 3 (defense-in-depth; blocked above)
+        if (user.getLockoutRound() == null || user.getLockoutRound() < 3) {
+            user.setLockoutRound(0);
+            user.setAccountLockedUntil(null);
+        }
         user.setForcePasswordChange(false);
         user.setPasswordResetExpiresAt(null);
 
         userRepository.save(user);
         userAuthCacheService.evictUser(username);
 
-        return ResponseEntity.ok("Password reset successfully.");
+        return ResponseEntity.ok(Map.of("message", "Password reset successfully."));
     }
 
     @PostMapping("/change-password")
-    public ResponseEntity<?> changePassword(Authentication authentication, @RequestBody Map<String, String> request) {
+    public ResponseEntity<?> changePassword(
+            Authentication authentication,
+            @Valid @RequestBody ChangePasswordRequest request,
+            HttpServletRequest servletRequest) {
         if (authentication == null || !authentication.isAuthenticated()) {
-            return ResponseEntity.status(401).body("Not authenticated");
+            return ResponseEntity.status(401).body(Map.of("message", "Not authenticated"));
         }
 
         User user = userRepository.findByUsername(authentication.getName()).orElse(null);
-        if (user == null) return ResponseEntity.status(401).body("Not authenticated");
+        if (user == null) {
+            return ResponseEntity.status(401).body(Map.of("message", "Not authenticated"));
+        }
 
-        String newPassword = request.get("newPassword");
+        if (!passwordEncoder.matches(request.getCurrentPassword(), user.getPasswordHash())) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Current password is incorrect."));
+        }
+
+        String newPassword = request.getNewPassword();
         try {
             PasswordValidator.validate(newPassword, user.getUsername(), user.getFirstName(), user.getLastName());
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(e.getMessage());
+            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
         }
 
         user.setPasswordHash(passwordEncoder.encode(newPassword));
@@ -770,7 +796,16 @@ public class AuthController {
         userRepository.save(user);
         userAuthCacheService.evictUser(user.getUsername());
 
-        return ResponseEntity.ok("Password changed successfully.");
+        String activeToken = servletRequest != null ? getJwtFromRequest(servletRequest) : null;
+        if (StringUtils.hasText(activeToken)) {
+            if (tokenRevocationService != null) {
+                tokenRevocationService.revokeToken(activeToken, OffsetDateTime.now().plusDays(1));
+            } else if (tokenBlacklistService != null) {
+                tokenBlacklistService.blacklist(activeToken);
+            }
+        }
+
+        return ResponseEntity.ok(Map.of("message", "Password changed successfully."));
     }
 
     @PutMapping("/profile")
@@ -828,6 +863,7 @@ public class AuthController {
         }
 
         userSecurityQuestionRepository.deleteAll(existing);
+        userSecurityQuestionRepository.flush();
         userSecurityQuestionRepository.saveAll(newQuestions);
         return ResponseEntity.ok("Security questions updated successfully.");
     }
@@ -860,21 +896,30 @@ public class AuthController {
 
         String roles = "";
         if (userRoleRepository != null) {
-            List<String> dynamicRoles = new ArrayList<>();
-            userRoleRepository.findByUserId(user.getId()).stream()
+            List<UserRole> activeUserRoles = userRoleRepository.findByUserId(user.getId()).stream()
                     .filter(ur -> "active".equalsIgnoreCase(ur.getStatus()))
-                    .forEach(ur -> {
-                        if (ur.getRole() != null && ur.getRole().getName() != null) {
-                            String roleName = ur.getRole().getName().toUpperCase();
-                            dynamicRoles.add("ROLE_" + roleName);
-                            dynamicRoles.add(roleName);
-                        }
-                        if (rolePageRepository != null) {
-                            rolePageRepository.findByRoleId(ur.getRoleId()).stream()
-                                    .filter(rp -> Boolean.TRUE.equals(rp.getIsActive()) && rp.getPage() != null)
-                                    .forEach(rp -> dynamicRoles.add("PAGE_" + rp.getPage().getPath()));
-                        }
-                    });
+                    .collect(Collectors.toList());
+
+            List<String> dynamicRoles = new ArrayList<>();
+            List<UUID> activeRoleIds = new ArrayList<>();
+            for (UserRole ur : activeUserRoles) {
+                if (ur.getRole() != null && ur.getRole().getName() != null) {
+                    String roleName = ur.getRole().getName().toUpperCase();
+                    dynamicRoles.add("ROLE_" + roleName);
+                    dynamicRoles.add(roleName);
+                }
+                if (ur.getRoleId() != null) {
+                    activeRoleIds.add(ur.getRoleId());
+                }
+            }
+            if (rolePageRepository != null && !activeRoleIds.isEmpty()) {
+                List<RolePage> rolePages = rolePageRepository.findByRoleIdIn(activeRoleIds);
+                for (RolePage rp : rolePages) {
+                    if (Boolean.TRUE.equals(rp.getIsActive()) && rp.getPage() != null) {
+                        dynamicRoles.add("PAGE_" + rp.getPage().getPath());
+                    }
+                }
+            }
             if (!dynamicRoles.isEmpty()) {
                 roles = dynamicRoles.stream().distinct().collect(Collectors.joining(","));
             }
@@ -892,13 +937,13 @@ public class AuthController {
         body.put("firstName", user.getFirstName());
         body.put("lastName", user.getLastName());
 
-        List<String> apps = new ArrayList<>();
-        if (userApplicationRepository != null) {
-            apps = userApplicationRepository.findByUserId(user.getId()).stream()
-                    .filter(ua -> "active".equalsIgnoreCase(ua.getStatus()))
-                    .map(UserApplication::getAppName)
-                    .collect(Collectors.toList());
-        }
+        List<UserApplication> userApps = userApplicationRepository != null
+                ? userApplicationRepository.findByUserId(user.getId())
+                : List.of();
+        List<String> apps = userApps.stream()
+                .filter(ua -> "active".equalsIgnoreCase(ua.getStatus()))
+                .map(UserApplication::getAppName)
+                .collect(Collectors.toList());
         if (apps.isEmpty() && roles != null) {
             Set<String> inferred = new HashSet<>();
             String[] roleArray = roles.split(",");
@@ -907,10 +952,6 @@ public class AuthController {
                 if (rLower.equals("role_admin") || rLower.equals("role_owner") || rLower.equals("admin") || rLower.equals("owner")) inferred.add("admin");
                 if (rLower.contains("asset")) inferred.add("assets");
                 if (rLower.contains("viewer") || rLower.contains("editor") || rLower.equals("owner") || rLower.equals("role_owner")) inferred.add("tracker");
-            }
-            if ("keolawong".equalsIgnoreCase(user.getUsername())) {
-                inferred.add("admin");
-                inferred.add("assets");
             }
             apps = new ArrayList<>(inferred);
         }
@@ -926,7 +967,7 @@ public class AuthController {
         body.put("isSuperAdmin", isSuperMe);
         body.put("adminScopes", adminScopesMe);
         if (userApplicationRepository != null) {
-            List<Map<String, Object>> appDetails = userApplicationRepository.findByUserId(user.getId()).stream()
+            List<Map<String, Object>> appDetails = userApps.stream()
                     .map(ua -> Map.<String, Object>of(
                             "appName", ua.getAppName(),
                             "status", ua.getStatus(),

@@ -9,7 +9,9 @@ import com.kahua.tournament.repository.CompetitorEntryRepository;
 import com.kahua.tournament.repository.DivisionRunRepository;
 import com.kahua.tournament.repository.PendingRosterChangeRepository;
 import com.kahua.tournament.service.ScoreMutationService;
+import com.kuleanasystems.security.InternalApiKeyValidator;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -18,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.*;
 
@@ -30,14 +33,32 @@ public class InternalTournamentController {
     private final DivisionRunRepository divisionRunRepository;
     private final CompetitorEntryRepository competitorEntryRepository;
     private final PendingRosterChangeRepository pendingRosterChangeRepository;
+    private final ObjectMapper objectMapper;
 
     @Value("${security.internal-task-api-key}")
     private String internalApiKey;
 
+    public enum RosterChangeType {
+        ADD,
+        UPDATE,
+        WITHDRAW,
+        SCRATCH_REQUEST,
+        LATE_REGISTRATION,
+        UNMATCHED_COMPETITOR,
+        DIVISION_CHANGE
+    }
+
+    public record RegistrationWebhookRequest(
+        @NotNull(message = "optionId is required") UUID optionId,
+        @NotNull(message = "submissionId is required") UUID submissionId,
+        @NotNull(message = "changeType is required") RosterChangeType changeType,
+        JsonNode payload
+    ) {}
+
     @PostMapping("/{tournamentId}/events/batch")
     public ResponseEntity<BatchScoreEventResponse> ingestFromVenueHub(
         @PathVariable UUID tournamentId,
-        @RequestHeader("X-Internal-Api-Key") String apiKey,
+        @RequestHeader(value = "X-Internal-Api-Key", required = false) String apiKey,
         @RequestHeader("X-Org-Id") UUID orgId,
         @Valid @RequestBody BatchScoreEventRequest request
     ) {
@@ -46,26 +67,24 @@ public class InternalTournamentController {
     }
 
     @PostMapping("/{tournamentId}/registration-webhook")
-    public ResponseEntity<?> handleRegistrationWebhook(
+    public ResponseEntity<Map<String, Object>> handleRegistrationWebhook(
         @PathVariable UUID tournamentId,
-        @RequestHeader("X-Internal-Api-Key") String apiKey,
+        @RequestHeader(value = "X-Internal-Api-Key", required = false) String apiKey,
         @RequestHeader("X-Org-Id") UUID orgId,
-        @RequestBody Map<String, Object> body
+        @Valid @RequestBody RegistrationWebhookRequest body
     ) {
         verifyApiKey(apiKey);
-        UUID optionId = UUID.fromString((String) body.get("optionId"));
-        UUID submissionId = UUID.fromString((String) body.get("submissionId"));
-        String changeType = (String) body.get("changeType");
+        JsonNode payloadJson = body.payload() != null ? body.payload() : objectMapper.createObjectNode();
 
-        List<DivisionRun> runs = divisionRunRepository.findByTournamentIdAndSourceOptionId(tournamentId, optionId);
+        List<DivisionRun> runs = divisionRunRepository.findByTournamentIdAndSourceOptionId(tournamentId, body.optionId());
         for (DivisionRun run : runs) {
             pendingRosterChangeRepository.save(PendingRosterChange.builder()
                 .orgId(orgId)
                 .tournamentId(tournamentId)
                 .divisionRunId(run.getId())
-                .sourceSubmissionId(submissionId)
-                .changeType(changeType)
-                .payloadJson((JsonNode) body.getOrDefault("payload", null))
+                .sourceSubmissionId(body.submissionId())
+                .changeType(body.changeType().name())
+                .payloadJson(payloadJson)
                 .status("PENDING")
                 .build());
         }
@@ -76,7 +95,7 @@ public class InternalTournamentController {
     @Transactional
     public ResponseEntity<Map<String, Object>> seedFakeCompetitors(
         @PathVariable UUID tournamentId,
-        @RequestHeader("X-Internal-Api-Key") String apiKey
+        @RequestHeader(value = "X-Internal-Api-Key", required = false) String apiKey
     ) {
         verifyApiKey(apiKey);
         String[] firstNames = {"Kai", "Maya", "Liam", "Sofia", "Noah", "Aria", "Ethan", "Zoe", "Lucas", "Chloe", "Mason", "Nora", "Leo", "Elena", "Aiden", "Mila"};
@@ -119,7 +138,7 @@ public class InternalTournamentController {
     }
 
     private void verifyApiKey(String provided) {
-        if (internalApiKey == null || !internalApiKey.equals(provided)) {
+        if (!InternalApiKeyValidator.isValid(internalApiKey, provided)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid internal API key");
         }
     }

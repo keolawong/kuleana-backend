@@ -32,8 +32,8 @@ public class CloudTasksService {
     @Value("${cloud.run.url:#{null}}")
     private String configuredCloudRunUrl;
 
-    @Value("${security.internal-task-api-key:default-internal-key-change-me}")
-    private String internalApiKey = "default-internal-key-change-me";
+    @Value("${security.internal-task-api-key}")
+    private String internalApiKey;
 
     private CloudTasksClient cloudTasksClient;
 
@@ -43,6 +43,10 @@ public class CloudTasksService {
     public CloudTasksService(CloudTasksClient cloudTasksClient) {
         this.cloudTasksClient = cloudTasksClient;
         this.tasksEnabled = true;
+    }
+
+    public boolean isTasksEnabled() {
+        return tasksEnabled;
     }
 
     public synchronized CloudTasksClient getClient() throws IOException {

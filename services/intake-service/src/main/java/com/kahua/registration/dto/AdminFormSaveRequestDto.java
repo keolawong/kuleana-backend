@@ -11,6 +11,7 @@ import lombok.NoArgsConstructor;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.UUID;
 
 @Data
 @Builder
@@ -21,6 +22,7 @@ public class AdminFormSaveRequestDto {
     private String title;
     private String slug;
     private String externalEventId;
+    private UUID tournamentId;
     private FormMode formMode;
     private String description;
     private String detailsHtml;
@@ -42,4 +44,6 @@ public class AdminFormSaveRequestDto {
     private List<AdminOptionCreateRequestDto> options;
 
     private Boolean publish;
+    private Boolean autosave;
+    private OffsetDateTime expectedUpdatedAtUtc;
 }

@@ -7,14 +7,17 @@ import com.kahua.assets.entity.Shift;
 import com.kahua.assets.repository.ActiveCheckinSessionRepository;
 import com.kahua.assets.repository.GateRepository;
 import com.kahua.assets.repository.ShiftRepository;
+import com.kahua.assets.security.AssetTenantUtil;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Service
@@ -42,6 +45,20 @@ public class ActiveCheckinSessionService {
         Shift shift = shiftRepository.findById(dto.getShiftId())
                 .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + dto.getShiftId()));
 
+        AssetTenantUtil.requireGateAccess(gate);
+        AssetTenantUtil.requireShiftAccess(shift);
+
+        try {
+            ActiveCheckinSession saved = upsertSession(dto, gate, shift);
+            return toDto(saved);
+        } catch (DataIntegrityViolationException ex) {
+            // Concurrent heartbeat inserted the same username first; retry update once.
+            ActiveCheckinSession saved = upsertSession(dto, gate, shift);
+            return toDto(saved);
+        }
+    }
+
+    private ActiveCheckinSession upsertSession(ActiveCheckinSessionDto dto, Gate gate, Shift shift) {
         List<ActiveCheckinSession> existingSessions = activeCheckinSessionRepository.findByUsername(dto.getUsername());
         ActiveCheckinSession session;
         if (!existingSessions.isEmpty()) {
@@ -62,25 +79,42 @@ public class ActiveCheckinSessionService {
         session.setStatus("ACTIVE");
         session.setLastHeartbeatAt(Instant.now());
 
-        ActiveCheckinSession saved = activeCheckinSessionRepository.save(session);
-        return toDto(saved);
+        return activeCheckinSessionRepository.saveAndFlush(session);
     }
 
     @Transactional(readOnly = true)
     public List<ActiveCheckinSessionDto> getActiveSessions() {
+        return getActiveSessions(null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ActiveCheckinSessionDto> getActiveSessions(String orgIdHeader) {
+        UUID effectiveOrgId = AssetTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Instant threshold = Instant.now().minus(Duration.ofMinutes(10));
         List<ActiveCheckinSession> sessions = activeCheckinSessionRepository
                 .findByStatusAndLastHeartbeatAtAfterOrderByLastHeartbeatAtDesc("ACTIVE", threshold);
-        return sessions.stream().map(this::toDto).collect(Collectors.toList());
+        return sessions.stream()
+                .filter(s -> {
+                    if (effectiveOrgId == null) {
+                        return true;
+                    }
+                    UUID sessionOrgId = AssetTenantUtil.resolveOrgId(null, s.getShift(), s.getGate());
+                    return effectiveOrgId.equals(sessionOrgId);
+                })
+                .map(this::toDto)
+                .collect(Collectors.toList());
     }
 
     @Transactional
     public void closeSession(String username) {
+        AssetTenantUtil.requireAuthentication();
         if (username == null || username.isBlank()) {
             return;
         }
         List<ActiveCheckinSession> sessions = activeCheckinSessionRepository.findByUsername(username);
         for (ActiveCheckinSession session : sessions) {
+            UUID sessionOrgId = AssetTenantUtil.resolveOrgId(null, session.getShift(), session.getGate());
+            AssetTenantUtil.requireOrgAccess(sessionOrgId);
             session.setStatus("INACTIVE");
             session.setLastHeartbeatAt(Instant.now());
             activeCheckinSessionRepository.save(session);
