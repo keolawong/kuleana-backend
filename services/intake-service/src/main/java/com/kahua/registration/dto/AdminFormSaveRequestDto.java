@@ -44,4 +44,6 @@ public class AdminFormSaveRequestDto {
     private List<AdminOptionCreateRequestDto> options;
 
     private Boolean publish;
+    private Boolean autosave;
+    private OffsetDateTime expectedUpdatedAtUtc;
 }

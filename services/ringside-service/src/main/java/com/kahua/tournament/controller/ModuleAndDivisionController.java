@@ -1,13 +1,19 @@
 package com.kahua.tournament.controller;
 
+import com.kahua.tournament.dto.ScoreDtos.BulkRuleOverrideRequest;
+import com.kahua.tournament.dto.ScoreDtos.EffectiveRulesResponse;
 import com.kahua.tournament.entity.Division;
+import com.kahua.tournament.entity.EventConfig;
 import com.kahua.tournament.entity.Person;
 import com.kahua.tournament.entity.TournamentModule;
 import com.kahua.tournament.repository.DivisionRepository;
+import com.kahua.tournament.repository.EventConfigRepository;
 import com.kahua.tournament.repository.TournamentModuleRepository;
 import com.kahua.tournament.service.BracketService;
 import com.kahua.tournament.service.DivisionService;
+import com.kahua.tournament.service.EffectiveRulesResolver;
 import com.kuleanasystems.security.TenantSecurityUtil;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -32,8 +38,10 @@ public class ModuleAndDivisionController {
 
     private final TournamentModuleRepository moduleRepository;
     private final DivisionRepository divisionRepository;
+    private final EventConfigRepository eventConfigRepository;
     private final DivisionService divisionService;
     private final BracketService bracketService;
+    private final EffectiveRulesResolver effectiveRulesResolver;
     private final ObjectMapper objectMapper;
 
     @GetMapping("/{tournamentId}/modules")
@@ -155,6 +163,9 @@ public class ModuleAndDivisionController {
         if (body.containsKey("rankGroupId")) div.setRankGroupId(parseUuid(body.get("rankGroupId")));
         if (body.containsKey("genderItemId")) div.setGenderItemId(parseUuid(body.get("genderItemId")));
         if (body.containsKey("criteriaJson")) div.setCriteriaJson(parseJsonNode(body.get("criteriaJson")));
+        if (body.containsKey("ruleOverridesJson")) {
+            div.setRuleOverridesJson(body.get("ruleOverridesJson") == null ? null : parseJsonNode(body.get("ruleOverridesJson")));
+        }
         if (body.containsKey("minAge")) div.setMinAge(parseInt(body.get("minAge")));
         if (body.containsKey("maxAge")) div.setMaxAge(parseInt(body.get("maxAge")));
         if (body.containsKey("minHeight")) div.setMinHeight(parseDecimal(body.get("minHeight")));
@@ -168,6 +179,107 @@ public class ModuleAndDivisionController {
         Division saved = divisionRepository.save(div);
         bracketService.syncBracketsForDivisions(orgId, List.of(saved));
         return ResponseEntity.ok(saved);
+    }
+
+    @GetMapping("/divisions/{divisionId}/rule-overrides")
+    public ResponseEntity<EffectiveRulesResponse> getDivisionRuleOverrides(
+        @PathVariable UUID divisionId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        Division div = divisionRepository.findByIdAndOrgId(divisionId, orgId)
+            .orElseThrow(() -> new IllegalArgumentException("Division not found"));
+        EventConfig cfg = resolveEventConfigForDivision(div, orgId);
+        JsonNode effective = effectiveRulesResolver.resolveJsonForDivision(cfg, div);
+        return ResponseEntity.ok(new EffectiveRulesResponse(
+            div.getId(),
+            null,
+            cfg != null ? cfg.getId() : null,
+            false,
+            null,
+            div.getRuleOverridesJson(),
+            null,
+            effective
+        ));
+    }
+
+    @PatchMapping("/divisions/{divisionId}/rule-overrides")
+    public ResponseEntity<EffectiveRulesResponse> patchDivisionRuleOverrides(
+        @PathVariable UUID divisionId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody(required = false) JsonNode body,
+        @RequestParam(defaultValue = "REPLACE") String mode,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        Division div = divisionRepository.findByIdAndOrgId(divisionId, orgId)
+            .orElseThrow(() -> new IllegalArgumentException("Division not found"));
+
+        JsonNode incoming = (body != null && body.has("ruleOverrides")) ? body.get("ruleOverrides") : body;
+        if (incoming == null || incoming.isNull() || (incoming.isObject() && incoming.isEmpty())) {
+            div.setRuleOverridesJson(null);
+        } else if ("MERGE".equalsIgnoreCase(mode) && div.getRuleOverridesJson() != null && div.getRuleOverridesJson().isObject()) {
+            div.setRuleOverridesJson(effectiveRulesResolver.deepMerge(div.getRuleOverridesJson(), incoming));
+        } else {
+            div.setRuleOverridesJson(incoming);
+        }
+        div.setUpdatedAtUtc(Instant.now());
+        Division saved = divisionRepository.save(div);
+
+        EventConfig cfg = resolveEventConfigForDivision(saved, orgId);
+        JsonNode effective = effectiveRulesResolver.resolveJsonForDivision(cfg, saved);
+        return ResponseEntity.ok(new EffectiveRulesResponse(
+            saved.getId(),
+            null,
+            cfg != null ? cfg.getId() : null,
+            false,
+            null,
+            saved.getRuleOverridesJson(),
+            null,
+            effective
+        ));
+    }
+
+    @PostMapping("/{tournamentId}/divisions/bulk-rule-overrides")
+    public ResponseEntity<List<EffectiveRulesResponse>> bulkApplyDivisionRuleOverrides(
+        @PathVariable UUID tournamentId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @Valid @RequestBody BulkRuleOverrideRequest request,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        boolean replaceMode = "REPLACE".equalsIgnoreCase(request.mode());
+        List<EffectiveRulesResponse> responses = new ArrayList<>();
+
+        for (UUID divisionId : request.divisionIds()) {
+            Division div = divisionRepository.findByIdAndOrgId(divisionId, orgId)
+                .orElseThrow(() -> new IllegalArgumentException("Division not found: " + divisionId));
+            if (request.ruleOverrides() == null || request.ruleOverrides().isNull()
+                || (request.ruleOverrides().isObject() && request.ruleOverrides().isEmpty())) {
+                div.setRuleOverridesJson(null);
+            } else if (!replaceMode && div.getRuleOverridesJson() != null && div.getRuleOverridesJson().isObject()) {
+                div.setRuleOverridesJson(effectiveRulesResolver.deepMerge(div.getRuleOverridesJson(), request.ruleOverrides()));
+            } else {
+                div.setRuleOverridesJson(request.ruleOverrides().deepCopy());
+            }
+            div.setUpdatedAtUtc(Instant.now());
+            Division saved = divisionRepository.save(div);
+            EventConfig cfg = resolveEventConfigForDivision(saved, orgId);
+            JsonNode effective = effectiveRulesResolver.resolveJsonForDivision(cfg, saved);
+            responses.add(new EffectiveRulesResponse(
+                saved.getId(),
+                null,
+                cfg != null ? cfg.getId() : null,
+                false,
+                null,
+                saved.getRuleOverridesJson(),
+                null,
+                effective
+            ));
+        }
+
+        return ResponseEntity.ok(responses);
     }
 
     @PostMapping("/modules/{moduleId}/divisions/preview-count")
@@ -197,6 +309,14 @@ public class ModuleAndDivisionController {
         return ResponseEntity.ok(divisionService.getEventCoverageSummary(orgId, moduleId));
     }
 
+    private EventConfig resolveEventConfigForDivision(Division div, UUID orgId) {
+        if (div.getModuleId() == null) return null;
+        return moduleRepository.findByIdAndOrgId(div.getModuleId(), orgId)
+            .map(TournamentModule::getEventConfigId)
+            .flatMap(eventConfigRepository::findById)
+            .orElse(null);
+    }
+
     private Division buildDivisionFromMap(UUID orgId, Map<String, Object> body) {
         String name = (String) body.get("name");
         return Division.builder()
@@ -205,6 +325,7 @@ public class ModuleAndDivisionController {
             .rankGroupId(parseUuid(body.get("rankGroupId")))
             .genderItemId(parseUuid(body.get("genderItemId")))
             .criteriaJson(parseJsonNode(body.get("criteriaJson")))
+            .ruleOverridesJson(body.get("ruleOverridesJson") == null ? null : parseJsonNode(body.get("ruleOverridesJson")))
             .name(name)
             .displayName((String) body.getOrDefault("displayName", name))
             .minAge(parseInt(body.get("minAge")))

@@ -10,8 +10,8 @@ x-common-env: &common-env
   SPRING_FLYWAY_ENABLED: "true"
   APP_JWTSECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
   INTERNAL_TASK_API_KEY: ${INTERNAL_TASK_API_KEY:?set INTERNAL_TASK_API_KEY in .env}
-  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:3001,http://localhost:3003,http://localhost:3004,http://localhost:5173,http://127.0.0.1:5173}
-  SECURITY_CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:3001,http://localhost:3003,http://localhost:3004,http://localhost:5173,http://127.0.0.1:5173}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:3001,http://localhost:3002,http://localhost:3003,http://localhost:3004,http://localhost:5173,http://127.0.0.1:5173}
+  SECURITY_CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:3001,http://localhost:3002,http://localhost:3003,http://localhost:3004,http://localhost:5173,http://127.0.0.1:5173}
 
 x-healthcheck-defaults: &healthcheck-defaults
   interval: 15s
@@ -230,6 +230,23 @@ services:
       tracker-service:
         condition: service_healthy
       assets-service:
+        condition: service_healthy
+    networks:
+      - kuleana-net
+
+  # Kuleana Tracker Frontend (Vite / React / Nginx Unprivileged)
+  kule-tracker:
+    build:
+      context: ../kuleana-frontend
+      dockerfile: docker/Dockerfile.tracker
+    container_name: kuleana-tracker-ui
+    restart: unless-stopped
+    ports:
+      - "3002:8080"
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      tracker-service:
         condition: service_healthy
     networks:
       - kuleana-net

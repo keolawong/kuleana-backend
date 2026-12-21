@@ -6,6 +6,8 @@ import com.kahua.tournament.entity.PersonRole;
 import com.kahua.tournament.repository.ModuleCompetitorRepository;
 import com.kahua.tournament.repository.PersonRepository;
 import com.kahua.tournament.repository.PersonRoleRepository;
+import com.kahua.tournament.repository.TournamentModuleRepository;
+import com.kahua.tournament.service.DivisionAssignmentService;
 import com.kahua.tournament.service.PersonQueryService;
 import com.kuleanasystems.security.TenantSecurityUtil;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +32,8 @@ public class PersonController {
     private final PersonRepository personRepository;
     private final PersonRoleRepository personRoleRepository;
     private final ModuleCompetitorRepository moduleCompetitorRepository;
+    private final TournamentModuleRepository moduleRepository;
+    private final DivisionAssignmentService divisionAssignmentService;
     private final PersonQueryService personQueryService;
 
     @GetMapping("/persons")
@@ -127,7 +131,9 @@ public class PersonController {
         if (body.containsKey("genderItemId")) person.setGenderItemId(parseUuid(body.get("genderItemId")));
         if (body.containsKey("isActive")) person.setActive(Boolean.TRUE.equals(body.get("isActive")));
         person.setUpdatedAtUtc(Instant.now());
-        return ResponseEntity.ok(personRepository.save(person));
+        Person saved = personRepository.save(person);
+        divisionAssignmentService.reevaluateNonOverriddenForPerson(orgId, saved.getId(), resolveActorId(auth));
+        return ResponseEntity.ok(saved);
     }
 
     @PostMapping("/persons/{personId}/clear-change-flag")
@@ -196,7 +202,7 @@ public class PersonController {
     ) {
         UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
         UUID personId = UUID.fromString(String.valueOf(body.get("personId")));
-        return ResponseEntity.ok(moduleCompetitorRepository.findByModuleIdAndPersonIdAndOrgId(moduleId, personId, orgId)
+        ModuleCompetitor saved = moduleCompetitorRepository.findByModuleIdAndPersonIdAndOrgId(moduleId, personId, orgId)
             .map(existing -> {
                 existing.setActive(true);
                 return moduleCompetitorRepository.save(existing);
@@ -205,7 +211,21 @@ public class PersonController {
                 .orgId(orgId)
                 .moduleId(moduleId)
                 .personId(personId)
-                .build())));
+                .build()));
+        moduleRepository.findByIdAndOrgId(moduleId, orgId).ifPresent(module ->
+            divisionAssignmentService.evaluateAndUpsertForPersonInModule(
+                orgId, module.getTournamentId(), moduleId, personId, resolveActorId(auth))
+        );
+        return ResponseEntity.ok(saved);
+    }
+
+    private static UUID resolveActorId(Authentication auth) {
+        if (auth == null || auth.getName() == null) return null;
+        try {
+            return UUID.fromString(auth.getName());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private static UUID parseUuid(Object v) {

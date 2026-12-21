@@ -81,3 +81,14 @@ security:
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:4173,http://127.0.0.1:4173,https://test.assets.kahua.com,https://*.web.app,https://*.firebaseapp.com}
   internal-task-api-key: ${INTERNAL_TASK_API_KEY}
+
+tracker:
+  audit:
+    seal-interval-ms: ${AUDIT_SEAL_INTERVAL_MS:5000}
+    nightly-verify-cron: ${AUDIT_NIGHTLY_VERIFY_CRON:0 0 2 * * *}
+    sealer:
+      url: ${DB_SEALER_URL:}
+      username: ${DB_SEALER_USER:tracker_audit_sealer}
+      password: ${DB_SEALER_PASSWORD:}
+  controls:
+    scan-interval-ms: ${CONTROLS_SCAN_INTERVAL_MS:60000}

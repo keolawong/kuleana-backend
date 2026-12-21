@@ -8,5 +8,6 @@ import java.util.UUID;
 
 public interface BracketAuditLogRepository extends JpaRepository<BracketAuditLog, UUID> {
     List<BracketAuditLog> findByDivisionRunIdOrderByCreatedAtUtcDesc(UUID divisionRunId);
+    List<BracketAuditLog> findByDivisionRunIdAndOrgIdOrderByCreatedAtUtcDesc(UUID divisionRunId, UUID orgId);
     List<BracketAuditLog> findByTournamentIdOrderByCreatedAtUtcDesc(UUID tournamentId);
 }

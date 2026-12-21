@@ -85,7 +85,9 @@ public final class ScoreDtos {
         List<PublicCompetitorDto> inTheHole,
         String broadcastBanner,
         JsonNode terminology,
-        long latestSeqNo
+        long latestSeqNo,
+        boolean declarationsLocked,
+        Instant declarationsLockedAtUtc
     ) {}
 
     public record PublicDivisionStandingsDto(
@@ -107,5 +109,31 @@ public final class ScoreDtos {
         JsonNode terminology,
         List<PublicRingBoardDto> rings,
         List<PublicDivisionStandingsDto> divisions
+    ) {}
+
+    // --- Hierarchical Rules & Override DTOs (v2) ---
+
+    public record EffectiveRulesResponse(
+        UUID divisionId,
+        UUID divisionRunId,
+        UUID eventConfigId,
+        boolean locked,
+        Instant rulesLockedAtUtc,
+        JsonNode ruleOverrides,
+        JsonNode lockedRules,
+        JsonNode effectiveRules
+    ) {}
+
+    public record BulkRuleOverrideRequest(
+        @NotEmpty List<UUID> divisionIds,
+        @NotNull JsonNode ruleOverrides,
+        String mode // MERGE (default) | REPLACE
+    ) {}
+
+    public record EmergencyRuleOverrideRequest(
+        @NotBlank String reasonCode,
+        String note,
+        JsonNode ruleOverrides,
+        JsonNode lockedRules
     ) {}
 }

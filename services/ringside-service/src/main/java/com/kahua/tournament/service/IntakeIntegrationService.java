@@ -10,6 +10,8 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -38,6 +40,8 @@ public class IntakeIntegrationService {
     private final TournamentCollectionItemRepository collectionItemRepository;
     private final PendingRosterChangeRepository pendingRosterChangeRepository;
     private final DivisionService divisionService;
+    private final DivisionAssignmentService divisionAssignmentService;
+    private final DivisionAssignmentRepository divisionAssignmentRepository;
     private final BracketService bracketService;
     private final RestClient.Builder restClientBuilder;
     private final ObjectMapper objectMapper;
@@ -119,23 +123,45 @@ public class IntakeIntegrationService {
             for (SelectionItem sel : selections) {
                 TournamentModule module = resolveOrCreateModule(req.orgId(), tournament, req.formId(), sel);
                 upsertModuleCompetitor(req.orgId(), module.getId(), person.getId());
+                divisionAssignmentService.evaluateAndUpsertForPersonInModule(
+                    req.orgId(), tournament.getId(), module.getId(), person.getId(), null);
 
-                List<Division> matchingDivisions = findMatchingDivisions(req.orgId(), tournament, module, person);
+                DivisionAssignment assignment = divisionAssignmentRepository
+                    .findByOrgIdAndTournamentIdAndModuleIdAndPersonId(
+                        req.orgId(), tournament.getId(), module.getId(), person.getId())
+                    .orElse(null);
+
+                List<Division> matchingDivisions;
+                if (assignment != null && assignment.getDivisionId() != null
+                        && (DivisionAssignment.STATUS_ASSIGNED.equals(assignment.getStatus())
+                            || DivisionAssignment.STATUS_MANUAL_OVERRIDE.equals(assignment.getStatus()))) {
+                    matchingDivisions = divisionRepository.findByIdAndOrgId(assignment.getDivisionId(), req.orgId())
+                        .map(List::of).orElse(List.of());
+                } else {
+                    matchingDivisions = List.of();
+                }
+
                 if (matchingDivisions.isEmpty()) {
+                    String changeReason = assignment != null && assignment.getReason() != null
+                        ? assignment.getReason()
+                        : "No active division matched competitor profile";
+                    String changeType = assignment != null && DivisionAssignment.STATUS_CONFLICT.equals(assignment.getStatus())
+                        ? "CONFLICT_COMPETITOR"
+                        : "UNMATCHED_COMPETITOR";
                     pendingRosterChangeRepository.save(PendingRosterChange.builder()
                         .orgId(req.orgId())
                         .tournamentId(tournament.getId())
                         .moduleId(module.getId())
                         .personId(person.getId())
                         .sourceSubmissionId(req.submissionId())
-                        .changeType("UNMATCHED_COMPETITOR")
+                        .changeType(changeType)
                         .status("PENDING")
                         .payloadJson(objectMapper.valueToTree(Map.of(
                             "personId", person.getId().toString(),
                             "displayName", (person.getFirstName() + " " + person.getLastName()).trim(),
                             "moduleId", module.getId().toString(),
                             "moduleName", module.getDisplayName() != null ? module.getDisplayName() : module.getName(),
-                            "reason", "No active division matched competitor profile"
+                            "reason", changeReason
                         )))
                         .build());
                     unmatchedCount++;
@@ -280,6 +306,22 @@ public class IntakeIntegrationService {
         Tournament tournament = tournamentRepository.findByIdAndOrgId(tournamentId, orgId)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Tournament not found"));
 
+        boolean hasModuleFormLink = moduleRepository.findByTournamentIdAndOrgIdAndIsActiveTrueOrderByNameAsc(tournamentId, orgId)
+            .stream()
+            .anyMatch(m -> m.getSourceFormId() != null);
+
+        if (tournament.getSourceFormId() == null && tournament.getOperationId() == null && !hasModuleFormLink) {
+            Map<String, Object> unlinked = new LinkedHashMap<>();
+            unlinked.put("linked", false);
+            unlinked.put("message", "Tournament is not linked to an Intake form or operation. Link an Intake Form ID or Operation ID first.");
+            unlinked.put("formsScanned", 0);
+            unlinked.put("submissionsScanned", 0);
+            unlinked.put("syncedCount", 0);
+            unlinked.put("skippedCount", 0);
+            unlinked.put("failedCount", 0);
+            return unlinked;
+        }
+
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("orgId", orgId);
         body.put("tournamentId", tournamentId);
@@ -291,17 +333,34 @@ public class IntakeIntegrationService {
         }
 
         RestClient client = restClientBuilder.baseUrl(registrationBaseUrl).build();
-        JsonNode response = client.post()
-            .uri("/api/internal/registration/replay-ringside-sync")
-            .contentType(MediaType.APPLICATION_JSON)
-            .header("X-Internal-Api-Key", internalApiKey)
-            .header("X-Internal-Task-Key", internalApiKey)
-            .body(body)
-            .retrieve()
-            .body(JsonNode.class);
+        JsonNode response;
+        try {
+            response = client.post()
+                .uri("/api/internal/registration/replay-ringside-sync")
+                .contentType(MediaType.APPLICATION_JSON)
+                .header("X-Internal-Api-Key", internalApiKey)
+                .header("X-Internal-Task-Key", internalApiKey)
+                .body(body)
+                .retrieve()
+                .body(JsonNode.class);
+        } catch (RestClientResponseException ex) {
+            log.error("Intake replay-ringside-sync failed with HTTP {} for tournament {}: {}",
+                ex.getStatusCode().value(), tournamentId, ex.getResponseBodyAsString());
+            if (ex.getStatusCode().value() == HttpStatus.NOT_FOUND.value()) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "Intake registration sync endpoint is unavailable (404). Ensure intake-service is up to date.");
+            }
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                "Intake service rejected registration sync (HTTP " + ex.getStatusCode().value() + ")");
+        } catch (RestClientException ex) {
+            log.error("Failed to reach Intake service for tournament {}: {}", tournamentId, ex.getMessage());
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                "Unable to reach Intake service for registration sync");
+        }
 
         if (response == null) {
             return Map.of(
+                "linked", true,
                 "formsScanned", 0,
                 "submissionsScanned", 0,
                 "syncedCount", 0,
@@ -310,6 +369,7 @@ public class IntakeIntegrationService {
             );
         }
         return Map.of(
+            "linked", true,
             "formsScanned", response.path("formsScanned").asInt(0),
             "submissionsScanned", response.path("submissionsScanned").asInt(0),
             "syncedCount", response.path("syncedCount").asInt(0),

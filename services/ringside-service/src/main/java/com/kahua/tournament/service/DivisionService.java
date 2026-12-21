@@ -63,6 +63,12 @@ public class DivisionService {
         Map<UUID, Set<UUID>> rankGroupCache
     ) {}
 
+    public record MatchEvaluation(
+        List<Division> matchedDivisions,
+        List<String> missingFields,
+        String reason
+    ) {}
+
     @Transactional(readOnly = true)
     public MatchingContext buildMatchingContext(UUID orgId, UUID tournamentId) {
         Tournament tournament = tournamentId != null
@@ -115,6 +121,97 @@ public class DivisionService {
         return candidates.stream()
             .filter(p -> matchesDivision(p, division, allowedRankIds, ctx.genderLabelsById(), ctx.rankLabelsById(), ctx.cutoffDate()))
             .toList();
+    }
+
+    public MatchEvaluation evaluatePersonAgainstDivisions(
+        UUID orgId,
+        Person person,
+        List<Division> divisions,
+        MatchingContext ctx
+    ) {
+        if (divisions == null || divisions.isEmpty()) {
+            return new MatchEvaluation(List.of(), List.of(), "No active divisions configured for this event");
+        }
+        List<Division> matched = new ArrayList<>();
+        for (Division division : divisions) {
+            Set<UUID> allowedRankIds = division.getRankGroupId() == null
+                ? Set.of()
+                : ctx.rankGroupCache().computeIfAbsent(
+                    division.getRankGroupId(),
+                    rgId -> loadAllowedRankIds(rgId, orgId)
+                );
+            if (matchesDivision(person, division, allowedRankIds, ctx.genderLabelsById(), ctx.rankLabelsById(), ctx.cutoffDate())) {
+                matched.add(division);
+            }
+        }
+        if (matched.size() == 1) {
+            return new MatchEvaluation(matched, List.of(), null);
+        }
+        if (matched.size() > 1) {
+            return new MatchEvaluation(matched, List.of(), "Matched " + matched.size() + " divisions");
+        }
+        List<String> missing = detectMissingFieldsForDivisions(person, divisions, ctx);
+        String reason = missing.isEmpty()
+            ? "No division matched competitor criteria"
+            : "Missing required fields: " + String.join(", ", missing);
+        return new MatchEvaluation(List.of(), missing, reason);
+    }
+
+    public List<String> detectMissingFieldsForDivisions(
+        Person person,
+        List<Division> divisions,
+        MatchingContext ctx
+    ) {
+        if (divisions == null || divisions.isEmpty()) {
+            return List.of();
+        }
+        Set<String> missing = new LinkedHashSet<>();
+        boolean needsGender = false;
+        boolean needsRank = false;
+        boolean needsDob = false;
+        boolean needsWeight = false;
+        boolean needsHeight = false;
+
+        for (Division div : divisions) {
+            JsonNode criteria = div.getCriteriaJson();
+            if (div.getGenderItemId() != null || (criteria != null && criteria.has("genders")
+                    && criteria.get("genders").isArray() && !criteria.get("genders").isEmpty())) {
+                needsGender = true;
+            }
+            if (div.getRankGroupId() != null || (criteria != null && criteria.has("ranks")
+                    && criteria.get("ranks").isArray() && !criteria.get("ranks").isEmpty())) {
+                needsRank = true;
+            }
+            if (criteriaInt(criteria, "minAge", div.getMinAge()) != null
+                    || criteriaInt(criteria, "maxAge", div.getMaxAge()) != null) {
+                needsDob = true;
+            }
+            if (criteriaDecimal(criteria, "minWeight", div.getMinWeight()) != null
+                    || criteriaDecimal(criteria, "maxWeight", div.getMaxWeight()) != null) {
+                needsWeight = true;
+            }
+            if (criteriaDecimal(criteria, "minHeight", div.getMinHeight()) != null
+                    || criteriaDecimal(criteria, "maxHeight", div.getMaxHeight()) != null) {
+                needsHeight = true;
+            }
+        }
+
+        if (needsGender && person.getGenderItemId() == null && resolvePersonGenderLabel(person, ctx.genderLabelsById()) == null) {
+            missing.add("gender");
+        }
+        if (needsRank && person.getRankId() == null && resolvePersonRankLabel(person, ctx.rankLabelsById()) == null) {
+            missing.add("rank");
+        }
+        if (needsDob && person.getDateOfBirth() == null) {
+            missing.add("dateOfBirth");
+        }
+        if (needsWeight && person.getWeight() == null) {
+            missing.add("weight");
+        }
+        if (needsHeight && person.getHeight() == null) {
+            missing.add("height");
+        }
+        return new ArrayList<>(missing);
     }
 
     @Transactional(readOnly = true)
@@ -447,7 +544,10 @@ public class DivisionService {
         if (min == null && max == null) {
             return true;
         }
-        BigDecimal actual = value == null ? BigDecimal.ZERO : BigDecimal.valueOf(value);
+        if (value == null) {
+            return false;
+        }
+        BigDecimal actual = BigDecimal.valueOf(value);
         if (min != null && actual.compareTo(min) < 0) {
             return false;
         }

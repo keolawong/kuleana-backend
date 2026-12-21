@@ -48,6 +48,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/internal/tasks/**", "/api/internal/registration/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/registration/forms/*").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/registration/forms/*/quote").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/registration/tracking/events").permitAll()
                 .anyRequest().authenticated()
             );
 

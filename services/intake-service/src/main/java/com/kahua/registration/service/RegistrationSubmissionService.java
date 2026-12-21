@@ -50,6 +50,7 @@ public class RegistrationSubmissionService {
     private final PayStructurePricingService payStructurePricingService;
     private final CloudTasksService cloudTasksService;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
+    private final IntakeTrackingService trackingService;
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
@@ -121,6 +122,11 @@ public class RegistrationSubmissionService {
 
         RegistrationSubmission saved = submissionRepository.save(submission);
         persistSubmissionMerchandise(saved, breakdown);
+        trackingService.recordServerEvent(
+                saved.getOrgId(), saved.getForm().getId(), saved.getFormVersion().getId(), saved.getId(),
+                TrackingCategory.SUBMISSION_LIFECYCLE, "draft.saved",
+                "SUBMISSION", saved.getId().toString(), currentUserId, "REGISTRANT",
+                null, null, null);
         return toPublicDto(saved);
     }
 
@@ -309,6 +315,11 @@ public class RegistrationSubmissionService {
 
         writeAuditLog(saved.getOrgId(), saved.getId(), saved.getAccountUserId(), "SUBMIT", null, objectMapper.valueToTree(toPublicDto(saved)));
         enqueueOutbox(saved, "SUBMISSION_CONFIRMED");
+        trackingService.recordServerEvent(
+                saved.getOrgId(), saved.getForm().getId(), saved.getFormVersion().getId(), saved.getId(),
+                TrackingCategory.SUBMISSION_LIFECYCLE, "submission.submitted",
+                "SUBMISSION", saved.getId().toString(), saved.getAccountUserId(), "REGISTRANT",
+                null, null, null);
 
         return toPublicDto(saved);
     }
@@ -385,6 +396,11 @@ public class RegistrationSubmissionService {
         if (saved.getStatus() != SubmissionStatus.DRAFT) {
             writeAuditLog(saved.getOrgId(), saved.getId(), currentUserId, "UPDATE", before, objectMapper.valueToTree(toPublicDto(saved)));
             enqueueOutbox(saved, "SUBMISSION_UPDATED");
+            trackingService.recordServerEvent(
+                    saved.getOrgId(), saved.getForm().getId(), saved.getFormVersion().getId(), saved.getId(),
+                    TrackingCategory.SUBMISSION_LIFECYCLE, "registration.edited",
+                    "SUBMISSION", saved.getId().toString(), currentUserId, "REGISTRANT",
+                    null, null, null);
         }
 
         return toPublicDto(saved);
@@ -450,6 +466,13 @@ public class RegistrationSubmissionService {
         writeAuditLog(submission.getOrgId(), submission.getId(), currentUserId, "SWAP_OPTION", null,
                 objectMapper.valueToTree(Map.of("oldOptionId", req.getOldOptionId(), "newOptionId", req.getNewOptionId())));
         enqueueOutbox(submission, "SUBMISSION_SWAPPED");
+        trackingService.recordServerEvent(
+                submission.getOrgId(), submission.getForm().getId(), submission.getFormVersion().getId(), submission.getId(),
+                TrackingCategory.SUBMISSION_LIFECYCLE, "registration.swapped",
+                "SUBMISSION", submission.getId().toString(), currentUserId, "REGISTRANT",
+                null,
+                objectMapper.valueToTree(Map.of("oldOptionId", req.getOldOptionId().toString(), "newOptionId", req.getNewOptionId().toString())),
+                null);
 
         return toPublicDto(submission);
     }
@@ -492,6 +515,11 @@ public class RegistrationSubmissionService {
         writeAuditLog(saved.getOrgId(), saved.getId(), currentUserId, "CANCEL", null,
                 repriceResult != null ? objectMapper.valueToTree(repriceResult) : null);
         enqueueOutbox(saved, "SUBMISSION_CANCELLED");
+        trackingService.recordServerEvent(
+                saved.getOrgId(), saved.getForm().getId(), saved.getFormVersion().getId(), saved.getId(),
+                TrackingCategory.SUBMISSION_LIFECYCLE, "registration.cancel_confirmed",
+                "SUBMISSION", saved.getId().toString(), currentUserId, "REGISTRANT",
+                null, null, null);
 
         return toPublicDto(saved);
     }
@@ -543,14 +571,39 @@ public class RegistrationSubmissionService {
         }
 
         JsonNode before = objectMapper.valueToTree(toAdminDto(submission));
+        SubmissionStatus previousStatus = submission.getStatus();
+        boolean adminFieldsChanged = false;
+        boolean statusChanged = false;
         if (req.getAdminFieldsJson() != null) {
             submission.setAdminFieldsJson(req.getAdminFieldsJson());
+            adminFieldsChanged = true;
         }
         if (req.getPaymentStatus() != null) {
             submission.setPaymentStatus(req.getPaymentStatus());
         }
+        if (req.getStatus() != null && req.getStatus() != previousStatus) {
+            submission.setStatus(req.getStatus());
+            statusChanged = true;
+        }
         RegistrationSubmission saved = submissionRepository.save(submission);
-        writeAuditLog(orgId, saved.getId(), adminUserId, "ADMIN_PATCH", before, objectMapper.valueToTree(toAdminDto(saved)));
+        JsonNode after = objectMapper.valueToTree(toAdminDto(saved));
+        writeAuditLog(orgId, saved.getId(), adminUserId, "ADMIN_PATCH", before, after);
+        if (statusChanged) {
+            trackingService.recordServerEvent(
+                    orgId, saved.getForm().getId(), saved.getFormVersion().getId(), saved.getId(),
+                    TrackingCategory.STAFF_REVIEW, "submission.status_changed",
+                    "SUBMISSION", saved.getId().toString(), adminUserId, "ADMIN",
+                    objectMapper.valueToTree(Map.of("status", previousStatus != null ? previousStatus.name() : "")),
+                    objectMapper.valueToTree(Map.of("status", saved.getStatus() != null ? saved.getStatus().name() : "")),
+                    null);
+        }
+        if (adminFieldsChanged) {
+            trackingService.recordServerEvent(
+                    orgId, saved.getForm().getId(), saved.getFormVersion().getId(), saved.getId(),
+                    TrackingCategory.STAFF_REVIEW, "submission.admin_fields_updated",
+                    "SUBMISSION", saved.getId().toString(), adminUserId, "ADMIN",
+                    before, after, null);
+        }
         return toAdminDto(saved);
     }
 

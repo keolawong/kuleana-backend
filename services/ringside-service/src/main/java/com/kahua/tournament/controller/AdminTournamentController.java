@@ -1,13 +1,20 @@
 package com.kahua.tournament.controller;
 
+import com.kahua.tournament.dto.ScoreDtos.EffectiveRulesResponse;
+import com.kahua.tournament.dto.ScoreDtos.EmergencyRuleOverrideRequest;
 import com.kahua.tournament.entity.*;
 import com.kahua.tournament.repository.*;
+import com.kahua.tournament.service.EffectiveRulesResolver;
+import com.kahua.tournament.service.TournamentSseService;
 import com.kuleanasystems.security.TenantSecurityUtil;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -27,8 +34,13 @@ public class AdminTournamentController {
     private final TournamentRepository tournamentRepository;
     private final RingRepository ringRepository;
     private final EventConfigRepository eventConfigRepository;
+    private final DivisionRepository divisionRepository;
     private final DivisionRunRepository divisionRunRepository;
     private final PendingRosterChangeRepository pendingRosterChangeRepository;
+    private final BracketAuditLogRepository bracketAuditLogRepository;
+    private final ScoreEventRepository scoreEventRepository;
+    private final EffectiveRulesResolver effectiveRulesResolver;
+    private final TournamentSseService sseService;
     private final ObjectMapper objectMapper;
 
     @GetMapping
@@ -165,6 +177,16 @@ public class AdminTournamentController {
         return ResponseEntity.ok(ring);
     }
 
+    @GetMapping("/{tournamentId}/event-configs")
+    public ResponseEntity<List<EventConfig>> listEventConfigs(
+        @PathVariable UUID tournamentId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        return ResponseEntity.ok(eventConfigRepository.findByOrgIdOrderByNameAsc(orgId));
+    }
+
     @PostMapping("/{tournamentId}/event-configs")
     public ResponseEntity<EventConfig> createEventConfig(
         @PathVariable UUID tournamentId,
@@ -173,16 +195,44 @@ public class AdminTournamentController {
         Authentication auth
     ) {
         UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
-        JsonNode rules = objectMapper.valueToTree(body.getOrDefault("rulesJson", Map.of()));
+        String scoringEngineType = (String) body.getOrDefault("scoringEngineType", "SINGLE_ELIMINATION");
+        String scoreboardTemplate = (String) body.getOrDefault("scoreboardTemplate", "ADAPTIVE_V2");
+        JsonNode rawRules = objectMapper.valueToTree(body.getOrDefault("rulesJson", Map.of()));
+        JsonNode normalizedRules = effectiveRulesResolver.normalizeToV2Json(rawRules, scoringEngineType, scoreboardTemplate, null);
         EventConfig cfg = eventConfigRepository.save(EventConfig.builder()
             .orgId(orgId)
             .code((String) body.get("code"))
             .name((String) body.get("name"))
-            .scoringEngineType((String) body.get("scoringEngineType"))
-            .scoreboardTemplate((String) body.get("scoreboardTemplate"))
-            .rulesJson(rules)
+            .scoringEngineType(scoringEngineType)
+            .scoreboardTemplate(scoreboardTemplate)
+            .rulesJson(normalizedRules)
             .build());
         return ResponseEntity.ok(cfg);
+    }
+
+    @PutMapping("/{tournamentId}/event-configs/{eventConfigId}")
+    public ResponseEntity<EventConfig> updateEventConfig(
+        @PathVariable UUID tournamentId,
+        @PathVariable UUID eventConfigId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody Map<String, Object> body,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        EventConfig cfg = eventConfigRepository.findByIdAndOrgId(eventConfigId, orgId)
+            .orElseThrow(() -> new IllegalArgumentException("EventConfig not found"));
+        if (body.containsKey("name")) cfg.setName((String) body.get("name"));
+        if (body.containsKey("code")) cfg.setCode((String) body.get("code"));
+        if (body.containsKey("scoringEngineType")) cfg.setScoringEngineType((String) body.get("scoringEngineType"));
+        if (body.containsKey("scoreboardTemplate")) cfg.setScoreboardTemplate((String) body.get("scoreboardTemplate"));
+        if (body.containsKey("rulesJson")) {
+            JsonNode rawRules = objectMapper.valueToTree(body.get("rulesJson"));
+            cfg.setRulesJson(effectiveRulesResolver.normalizeToV2Json(
+                rawRules, cfg.getScoringEngineType(), cfg.getScoreboardTemplate(), null
+            ));
+        }
+        cfg.setUpdatedAtUtc(Instant.now());
+        return ResponseEntity.ok(eventConfigRepository.save(cfg));
     }
 
     @PostMapping("/{tournamentId}/divisions/{divisionRunId}/assign-ring")
@@ -225,6 +275,244 @@ public class AdminTournamentController {
         div.setEventConfigId(configId);
         div.setUpdatedAtUtc(Instant.now());
         return ResponseEntity.ok(divisionRunRepository.save(div));
+    }
+
+    @GetMapping({
+        "/{tournamentId}/divisions/{divisionRunId}/effective-rules",
+        "/{tournamentId}/divisions/{divisionRunId}/overrides"
+    })
+    public ResponseEntity<EffectiveRulesResponse> getDivisionRunEffectiveRules(
+        @PathVariable UUID tournamentId,
+        @PathVariable UUID divisionRunId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        DivisionRun divRun = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
+            .orElseThrow(() -> new IllegalArgumentException("DivisionRun not found"));
+        Division division = divRun.getDivisionId() != null
+            ? divisionRepository.findByIdAndOrgId(divRun.getDivisionId(), orgId).orElse(null)
+            : null;
+        EventConfig cfg = divRun.getEventConfigId() != null
+            ? eventConfigRepository.findById(divRun.getEventConfigId()).orElse(null)
+            : null;
+        JsonNode effective = effectiveRulesResolver.resolveJsonForDivisionRun(cfg, division, divRun);
+        return ResponseEntity.ok(new EffectiveRulesResponse(
+            divRun.getDivisionId(),
+            divRun.getId(),
+            divRun.getEventConfigId(),
+            divRun.getRulesLockedAtUtc() != null,
+            divRun.getRulesLockedAtUtc(),
+            divRun.getRuleOverridesJson(),
+            divRun.getLockedRulesJson(),
+            effective
+        ));
+    }
+
+    @PatchMapping({
+        "/{tournamentId}/divisions/{divisionRunId}/rule-overrides",
+        "/{tournamentId}/divisions/{divisionRunId}/overrides"
+    })
+    public ResponseEntity<EffectiveRulesResponse> patchDivisionRunRuleOverrides(
+        @PathVariable UUID tournamentId,
+        @PathVariable UUID divisionRunId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody(required = false) JsonNode body,
+        @RequestParam(defaultValue = "REPLACE") String mode,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        DivisionRun divRun = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
+            .orElseThrow(() -> new IllegalArgumentException("DivisionRun not found"));
+        if (divRun.getRulesLockedAtUtc() != null) {
+            throw new ResponseStatusException(
+                HttpStatus.CONFLICT,
+                "DivisionRun rules are locked. Tournament Admins must use emergency-override with a reasonCode."
+            );
+        }
+        JsonNode incoming = (body != null && body.has("ruleOverrides")) ? body.get("ruleOverrides") : body;
+        if (incoming == null || incoming.isNull() || (incoming.isObject() && incoming.isEmpty())) {
+            divRun.setRuleOverridesJson(null);
+        } else if ("MERGE".equalsIgnoreCase(mode) && divRun.getRuleOverridesJson() != null && divRun.getRuleOverridesJson().isObject()) {
+            divRun.setRuleOverridesJson(effectiveRulesResolver.deepMerge(divRun.getRuleOverridesJson(), incoming));
+        } else {
+            divRun.setRuleOverridesJson(incoming);
+        }
+        divRun.setUpdatedAtUtc(Instant.now());
+        DivisionRun saved = divisionRunRepository.save(divRun);
+
+        Division division = saved.getDivisionId() != null
+            ? divisionRepository.findByIdAndOrgId(saved.getDivisionId(), orgId).orElse(null)
+            : null;
+        EventConfig cfg = saved.getEventConfigId() != null
+            ? eventConfigRepository.findById(saved.getEventConfigId()).orElse(null)
+            : null;
+        JsonNode effective = effectiveRulesResolver.resolveJsonForDivisionRun(cfg, division, saved);
+        return ResponseEntity.ok(new EffectiveRulesResponse(
+            saved.getDivisionId(),
+            saved.getId(),
+            saved.getEventConfigId(),
+            false,
+            null,
+            saved.getRuleOverridesJson(),
+            saved.getLockedRulesJson(),
+            effective
+        ));
+    }
+
+    @PostMapping("/{tournamentId}/divisions/overrides/bulk")
+    public ResponseEntity<List<EffectiveRulesResponse>> bulkApplyDivisionRunRuleOverrides(
+        @PathVariable UUID tournamentId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @RequestBody Map<String, Object> body,
+        Authentication auth
+    ) {
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        @SuppressWarnings("unchecked")
+        List<String> ids = (List<String>) body.getOrDefault("divisionRunIds", body.getOrDefault("divisionIds", List.of()));
+        JsonNode ruleOverrides = body.containsKey("ruleOverrides") ? objectMapper.valueToTree(body.get("ruleOverrides")) : null;
+        boolean replaceMode = "REPLACE".equalsIgnoreCase(String.valueOf(body.getOrDefault("mode", "MERGE")));
+
+        List<EffectiveRulesResponse> responses = new java.util.ArrayList<>();
+        for (String idStr : ids) {
+            UUID runId = UUID.fromString(idStr);
+            DivisionRun divRun = divisionRunRepository.findByIdAndOrgId(runId, orgId)
+                .orElseThrow(() -> new IllegalArgumentException("DivisionRun not found: " + runId));
+            if (divRun.getRulesLockedAtUtc() != null) {
+                throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "DivisionRun " + runId + " is locked; use emergency-override with a reasonCode."
+                );
+            }
+            if (ruleOverrides == null || ruleOverrides.isNull() || (ruleOverrides.isObject() && ruleOverrides.isEmpty())) {
+                divRun.setRuleOverridesJson(null);
+            } else if (!replaceMode && divRun.getRuleOverridesJson() != null && divRun.getRuleOverridesJson().isObject()) {
+                divRun.setRuleOverridesJson(effectiveRulesResolver.deepMerge(divRun.getRuleOverridesJson(), ruleOverrides));
+            } else {
+                divRun.setRuleOverridesJson(ruleOverrides.deepCopy());
+            }
+            divRun.setUpdatedAtUtc(Instant.now());
+            DivisionRun saved = divisionRunRepository.save(divRun);
+            Division division = saved.getDivisionId() != null
+                ? divisionRepository.findByIdAndOrgId(saved.getDivisionId(), orgId).orElse(null)
+                : null;
+            EventConfig cfg = saved.getEventConfigId() != null
+                ? eventConfigRepository.findById(saved.getEventConfigId()).orElse(null)
+                : null;
+            JsonNode effective = effectiveRulesResolver.resolveJsonForDivisionRun(cfg, division, saved);
+            responses.add(new EffectiveRulesResponse(
+                saved.getDivisionId(),
+                saved.getId(),
+                saved.getEventConfigId(),
+                false,
+                null,
+                saved.getRuleOverridesJson(),
+                saved.getLockedRulesJson(),
+                effective
+            ));
+        }
+        return ResponseEntity.ok(responses);
+    }
+
+    /**
+     * FR-1.5: Controlled Mid-Event Emergency Override (ADMIN_ONLY).
+     * Requires a mandatory reasonCode (+ optional note) and appends immutable audit entries
+     * to both bracket_audit_log and score_events (broadcasting over SSE).
+     */
+    @PostMapping("/{tournamentId}/divisions/{divisionRunId}/emergency-override")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER')")
+    public ResponseEntity<EffectiveRulesResponse> emergencyUnlockAndOverride(
+        @PathVariable UUID tournamentId,
+        @PathVariable UUID divisionRunId,
+        @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+        @Valid @RequestBody EmergencyRuleOverrideRequest request,
+        Authentication auth
+    ) {
+        if (request.reasonCode() == null || request.reasonCode().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "reasonCode is required for emergency rule override");
+        }
+        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        DivisionRun divRun = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
+            .orElseThrow(() -> new IllegalArgumentException("DivisionRun not found"));
+        Division division = divRun.getDivisionId() != null
+            ? divisionRepository.findByIdAndOrgId(divRun.getDivisionId(), orgId).orElse(null)
+            : null;
+        EventConfig cfg = divRun.getEventConfigId() != null
+            ? eventConfigRepository.findById(divRun.getEventConfigId()).orElse(null)
+            : null;
+
+        JsonNode beforeRules = effectiveRulesResolver.resolveJsonForDivisionRun(cfg, division, divRun);
+        JsonNode updatedLockedRules;
+        if (request.lockedRules() != null && request.lockedRules().isObject()) {
+            updatedLockedRules = effectiveRulesResolver.normalizeToV2Json(
+                request.lockedRules(),
+                cfg != null ? cfg.getScoringEngineType() : null,
+                cfg != null ? cfg.getScoreboardTemplate() : null,
+                divRun.getBracketType()
+            );
+        } else if (request.ruleOverrides() != null && request.ruleOverrides().isObject()) {
+            JsonNode mergedOverrides = divRun.getRuleOverridesJson() != null && divRun.getRuleOverridesJson().isObject()
+                ? effectiveRulesResolver.deepMerge(divRun.getRuleOverridesJson(), request.ruleOverrides())
+                : request.ruleOverrides().deepCopy();
+            divRun.setRuleOverridesJson(mergedOverrides);
+            updatedLockedRules = effectiveRulesResolver.deepMerge(beforeRules, request.ruleOverrides());
+            if (updatedLockedRules instanceof ObjectNode obj) {
+                obj.put("schemaVersion", 2);
+            }
+        } else {
+            updatedLockedRules = effectiveRulesResolver.computeUnlockedEffectiveJson(cfg, division, divRun);
+        }
+
+        Instant now = Instant.now();
+        divRun.setLockedRulesJson(updatedLockedRules);
+        divRun.setRulesLockedAtUtc(now);
+        divRun.setUpdatedAtUtc(now);
+        DivisionRun saved = divisionRunRepository.save(divRun);
+
+        // Append immutable audit log entry
+        bracketAuditLogRepository.save(BracketAuditLog.builder()
+            .orgId(orgId)
+            .tournamentId(tournamentId)
+            .divisionRunId(saved.getId())
+            .actionType("EMERGENCY_RULE_OVERRIDE")
+            .reasonCode(request.reasonCode().trim())
+            .reason(request.note() != null ? request.note().trim() : request.reasonCode().trim())
+            .beforeSnapshotJson(beforeRules)
+            .afterSnapshotJson(updatedLockedRules)
+            .createdAtUtc(now)
+            .build());
+
+        // Append immutable ScoreEvent & broadcast over SSE so live rings immediately refresh rules
+        long nextSeq = scoreEventRepository.findMaxSeqNoByTournamentId(tournamentId) + 1;
+        ObjectNode eventPayload = objectMapper.createObjectNode();
+        eventPayload.put("divisionRunId", saved.getId().toString());
+        eventPayload.put("reasonCode", request.reasonCode().trim());
+        if (request.note() != null) eventPayload.put("note", request.note().trim());
+        eventPayload.set("lockedRulesJson", updatedLockedRules);
+
+        ScoreEvent auditEvent = scoreEventRepository.save(ScoreEvent.builder()
+            .orgId(orgId)
+            .tournamentId(tournamentId)
+            .ringId(saved.getRingId())
+            .seqNo(nextSeq)
+            .eventType("EMERGENCY_RULE_OVERRIDE")
+            .payloadJson(eventPayload)
+            .reasonCode(request.reasonCode().trim())
+            .idempotencyKey(UUID.randomUUID())
+            .createdAtUtc(now)
+            .build());
+        sseService.broadcast(auditEvent);
+
+        return ResponseEntity.ok(new EffectiveRulesResponse(
+            saved.getDivisionId(),
+            saved.getId(),
+            saved.getEventConfigId(),
+            true,
+            saved.getRulesLockedAtUtc(),
+            saved.getRuleOverridesJson(),
+            saved.getLockedRulesJson(),
+            updatedLockedRules
+        ));
     }
 
     @PutMapping("/{tournamentId}/terminology")

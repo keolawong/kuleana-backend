@@ -41,6 +41,10 @@ public class Division {
     @Builder.Default
     private JsonNode criteriaJson = JsonNodeFactory.instance.objectNode();
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "rule_overrides_json", columnDefinition = "jsonb")
+    private JsonNode ruleOverridesJson;
+
     @Column(nullable = false)
     private String name;
 

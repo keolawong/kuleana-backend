@@ -128,4 +128,31 @@ public class CloudTasksService {
             throw new RuntimeException("Could not enqueue background processing task", e);
         }
     }
+
+    public void enqueueBatchTask(UUID batchId) {
+        String baseUrl = resolveBaseUrl();
+        String url = baseUrl + "/api/internal/tasks/process-batch/" + batchId;
+
+        try {
+            CloudTasksClient client = getClient();
+            String queuePath = QueueName.of(projectId, location, queueName).toString();
+
+            Task task = Task.newBuilder()
+                    .setHttpRequest(
+                            HttpRequest.newBuilder()
+                                    .setUrl(url)
+                                    .setHttpMethod(HttpMethod.POST)
+                                    .putHeaders("X-Internal-Task-Key", internalApiKey)
+                                    .putHeaders("Content-Type", "application/json")
+                                    .build()
+                    )
+                    .build();
+
+            Task createdTask = client.createTask(queuePath, task);
+            log.info("Enqueued Cloud Task [{}] with target URL [{}] for batch [{}]", createdTask.getName(), url, batchId);
+        } catch (Exception e) {
+            log.error("Failed to enqueue Cloud Task for batch [{}] with target URL [{}]", batchId, url, e);
+            throw new RuntimeException("Could not enqueue batch processing task", e);
+        }
+    }
 }

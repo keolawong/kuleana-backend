@@ -1,10 +1,9 @@
 package com.kahua.tournament.service;
 
 import com.kahua.tournament.dto.ScoreDtos.*;
-import com.kahua.tournament.entity.MatchOrHeat;
-import com.kahua.tournament.entity.ScoreEvent;
-import com.kahua.tournament.repository.MatchOrHeatRepository;
-import com.kahua.tournament.repository.ScoreEventRepository;
+import com.kahua.tournament.entity.*;
+import com.kahua.tournament.model.EventRules;
+import com.kahua.tournament.repository.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -25,6 +24,10 @@ public class ScoreMutationService {
 
     private final ScoreEventRepository scoreEventRepository;
     private final MatchOrHeatRepository matchOrHeatRepository;
+    private final DivisionRunRepository divisionRunRepository;
+    private final DivisionRepository divisionRepository;
+    private final EventConfigRepository eventConfigRepository;
+    private final EffectiveRulesResolver effectiveRulesResolver;
     private final TournamentSseService sseService;
     private final ApplicationEventPublisher eventPublisher;
     private final ObjectMapper objectMapper;
@@ -58,9 +61,10 @@ public class ScoreMutationService {
                 continue;
             }
 
-            Long newStateVersion = null;
+            MatchOrHeat match = null;
+            String previousStatus = null;
             if (cmd.matchId() != null) {
-                MatchOrHeat match = matchOrHeatRepository.findByIdAndOrgId(cmd.matchId(), orgId)
+                match = matchOrHeatRepository.findByIdAndOrgId(cmd.matchId(), orgId)
                     .orElseThrow(() -> new IllegalArgumentException("Match not found: " + cmd.matchId()));
 
                 if (cmd.expectedStateVersion() != null && match.getStateVersion() != cmd.expectedStateVersion()) {
@@ -73,25 +77,127 @@ public class ScoreMutationService {
                     ));
                 }
 
-                applyEventToMatch(match, cmd.eventType(), cmd.payload());
-                match.setUpdatedAtUtc(Instant.now());
-                MatchOrHeat savedMatch = matchOrHeatRepository.saveAndFlush(match);
-                newStateVersion = savedMatch.getStateVersion();
+                // Strict In-Progress Switch Lock validation
+                if ("MATCH_SWITCH_REQUESTED".equalsIgnoreCase(cmd.eventType())
+                    || "MATCH_LOADED".equalsIgnoreCase(cmd.eventType())) {
+                    assertNoOtherLiveMatchInDivision(match.getDivisionRunId(), match.getId());
+                }
+
+                // Pre-Break Declarations Lock enforcement for ATTEMPT_RATIO
+                if ("ATTEMPT_COMPLETED_UPDATED".equalsIgnoreCase(cmd.eventType())
+                    || "ATTEMPT_DECLARED".equalsIgnoreCase(cmd.eventType())) {
+                    DivisionRun divRun = divisionRunRepository.findByIdAndOrgId(match.getDivisionRunId(), orgId).orElse(null);
+                    if (divRun != null) {
+                        EventRules preCheckRules = resolveRulesForDivisionRun(match.getDivisionRunId(), orgId);
+                        boolean isAttemptRatio = "ATTEMPT_RATIO".equalsIgnoreCase(preCheckRules.scoringMode());
+                        boolean requirePreLock = preCheckRules.attemptRatioConfig() == null
+                            || preCheckRules.attemptRatioConfig().requirePreBreakDeclarations();
+                        if (isAttemptRatio && requirePreLock) {
+                            if ("ATTEMPT_COMPLETED_UPDATED".equalsIgnoreCase(cmd.eventType()) && !divRun.isDeclarationsLocked()) {
+                                throw new StateConflictException(new ConflictResponse(
+                                    "Cannot record broken/completed attempts before all competitors' attempted counts are declared and locked.",
+                                    match.getId(),
+                                    match.getStateVersion(),
+                                    match.getParticipantsJson(),
+                                    match.getClockStateJson()
+                                ));
+                            }
+                            if ("ATTEMPT_DECLARED".equalsIgnoreCase(cmd.eventType()) && divRun.isDeclarationsLocked()) {
+                                throw new StateConflictException(new ConflictResponse(
+                                    "Declarations are locked for this division; attempted counts cannot be modified after breaking starts.",
+                                    match.getId(),
+                                    match.getStateVersion(),
+                                    match.getParticipantsJson(),
+                                    match.getClockStateJson()
+                                ));
+                            }
+                        }
+                    }
+                }
+
+                previousStatus = match.getStatus();
             }
 
-            ScoreEvent saved = scoreEventRepository.save(ScoreEvent.builder()
+            ScoreEvent saved = scoreEventRepository.saveAndFlush(ScoreEvent.builder()
                 .orgId(orgId)
                 .tournamentId(tournamentId)
                 .ringId(cmd.ringId())
                 .matchId(cmd.matchId())
                 .seqNo(nextSeq++)
                 .eventType(cmd.eventType())
-                .payloadJson(cmd.payload())
+                .payloadJson(cmd.payload() != null ? cmd.payload() : objectMapper.createObjectNode())
                 .reasonCode(cmd.reasonCode())
                 .idempotencyKey(cmd.idempotencyKey())
                 .actorUserId(actorUserId)
                 .createdAtUtc(Instant.now())
                 .build());
+
+            Long newStateVersion = null;
+            if (match != null) {
+                EventRules rules = resolveRulesForDivisionRun(match.getDivisionRunId(), orgId);
+                List<ScoreEvent> matchLedger = scoreEventRepository.findByMatchIdOrderBySeqNoAsc(match.getId());
+
+                // Legacy direct snapshot passthrough when no scoring event math is present
+                if (cmd.payload() != null && cmd.payload().has("participantsSnapshot")
+                    && !"MATCH_FINALIZED".equalsIgnoreCase(cmd.eventType())
+                    && !"DQ_APPLIED".equalsIgnoreCase(cmd.eventType())) {
+                    match.setParticipantsJson(cmd.payload().get("participantsSnapshot"));
+                } else {
+                    ObjectNode initialClock = effectiveRulesResolver.buildInitialClockStateJson(rules);
+                    MatchStateReducer.ReducedMatchState reduced = MatchStateReducer.reduce(
+                        rules,
+                        match.getParticipantsJson(),
+                        initialClock,
+                        "COMPLETED".equals(previousStatus) ? "COMPLETED" : "PENDING",
+                        matchLedger,
+                        objectMapper
+                    );
+
+                    match.setParticipantsJson(reduced.participantsJson());
+                    match.setClockStateJson(reduced.clockStateJson());
+                    if (!"PENDING".equals(reduced.matchStatus()) || "PENDING".equals(previousStatus)) {
+                        match.setStatus(reduced.matchStatus());
+                    }
+
+                    boolean newlyCompleted = "COMPLETED".equals(reduced.matchStatus())
+                        && (!"COMPLETED".equals(previousStatus)
+                            || "MATCH_FINALIZED".equalsIgnoreCase(cmd.eventType())
+                            || "DQ_APPLIED".equalsIgnoreCase(cmd.eventType())
+                            || "MEDICAL_FORFEIT".equalsIgnoreCase(cmd.eventType()));
+
+                    if (newlyCompleted && reduced.winnerSide() != null) {
+                        UUID winnerPersonId = resolveSidePersonId(match, reduced.participantsJson(), reduced.winnerSide());
+                        match.setWinnerPersonId(winnerPersonId);
+
+                        if (match.getNextMatchId() != null) {
+                            advanceCompetitorToMatch(
+                                match.getNextMatchId(),
+                                match.getPositionInRound(),
+                                reduced.participantsJson().get(reduced.winnerSide()),
+                                winnerPersonId
+                            );
+                        }
+                        if (match.getLoserNextMatchId() != null) {
+                            boolean isDisciplinaryDq = "DQ".equalsIgnoreCase(reduced.winReason());
+                            boolean dqDrops = rules.bracketConfig() != null && rules.bracketConfig().dqDropsToLosers();
+                            if (!isDisciplinaryDq || dqDrops) {
+                                String loserSide = "red".equals(reduced.winnerSide()) ? "blue" : "red";
+                                UUID loserPersonId = resolveSidePersonId(match, reduced.participantsJson(), loserSide);
+                                advanceCompetitorToMatch(
+                                    match.getLoserNextMatchId(),
+                                    match.getPositionInRound(),
+                                    reduced.participantsJson().get(loserSide),
+                                    loserPersonId
+                                );
+                            }
+                        }
+                    }
+                }
+
+                match.setUpdatedAtUtc(Instant.now());
+                MatchOrHeat savedMatch = matchOrHeatRepository.saveAndFlush(match);
+                newStateVersion = savedMatch.getStateVersion();
+            }
 
             sseService.broadcast(saved);
             eventPublisher.publishEvent(new ScoreEventPersistedEvent(saved));
@@ -102,91 +208,50 @@ public class ScoreMutationService {
         return new BatchScoreEventResponse(results);
     }
 
-    private void applyEventToMatch(MatchOrHeat match, String eventType, JsonNode payload) {
-        if (payload == null) return;
-
-        if ("CLOCK_SYNC".equals(eventType) || "TIMER_START".equals(eventType) || "TIMER_PAUSE".equals(eventType)) {
-            match.setClockStateJson(payload);
-            if ("TIMER_START".equals(eventType) && "PENDING".equals(match.getStatus())) {
-                match.setStatus("LIVE");
+    /**
+     * Strict In-Progress Switch Lock: disallows switching to another match while another match
+     * in the same division is currently LIVE / IN_PROGRESS.
+     */
+    public void assertNoOtherLiveMatchInDivision(UUID divisionRunId, UUID targetMatchId) {
+        List<MatchOrHeat> matches = matchOrHeatRepository.findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(divisionRunId);
+        for (MatchOrHeat m : matches) {
+            if (!m.getId().equals(targetMatchId)
+                && ("LIVE".equalsIgnoreCase(m.getStatus()) || "IN_PROGRESS".equalsIgnoreCase(m.getStatus()))) {
+                throw new StateConflictException(new ConflictResponse(
+                    "Cannot switch matches while match " + m.getId() + " is IN_PROGRESS. Finalize or reset the active match first.",
+                    m.getId(),
+                    m.getStateVersion(),
+                    m.getParticipantsJson(),
+                    m.getClockStateJson()
+                ));
             }
-            return;
-        }
-
-        if ("MATCH_FINALIZED".equals(eventType) || "DQ_APPLIED".equals(eventType)) {
-            match.setStatus("COMPLETED");
-            ObjectNode root = payload.has("participantsSnapshot") && payload.get("participantsSnapshot").isObject()
-                ? (ObjectNode) payload.get("participantsSnapshot").deepCopy()
-                : (match.getParticipantsJson() != null && match.getParticipantsJson().isObject()
-                    ? (ObjectNode) match.getParticipantsJson().deepCopy()
-                    : objectMapper.createObjectNode());
-
-            String winnerSide = determineWinnerSide(eventType, payload, root);
-            UUID winnerPersonId = null;
-            if (winnerSide != null) {
-                root.put("winnerSide", winnerSide);
-                winnerPersonId = "red".equals(winnerSide) ? match.getCompetitor1PersonId() : match.getCompetitor2PersonId();
-                if (winnerPersonId == null && root.has(winnerSide) && root.get(winnerSide).has("personId")) {
-                    try { winnerPersonId = UUID.fromString(root.get(winnerSide).get("personId").asString("")); } catch (Exception ignored) {}
-                }
-                match.setWinnerPersonId(winnerPersonId);
-            }
-            match.setParticipantsJson(root);
-
-            if (winnerSide != null && match.getNextMatchId() != null) {
-                advanceCompetitorToMatch(match.getNextMatchId(), match.getPositionInRound(), root.get(winnerSide), winnerPersonId);
-            }
-            if (winnerSide != null && match.getLoserNextMatchId() != null) {
-                String loserSide = "red".equals(winnerSide) ? "blue" : "red";
-                UUID loserPersonId = "red".equals(loserSide) ? match.getCompetitor1PersonId() : match.getCompetitor2PersonId();
-                advanceCompetitorToMatch(match.getLoserNextMatchId(), match.getPositionInRound(), root.get(loserSide), loserPersonId);
-            }
-            return;
-        }
-
-        if (payload.has("participantsSnapshot")) {
-            match.setParticipantsJson(payload.get("participantsSnapshot"));
-            return;
-        }
-
-        if ("SCORE_AWARDED".equals(eventType) || "PENALTY".equals(eventType) || "UNDO".equals(eventType)) {
-            ObjectNode root = match.getParticipantsJson() != null && match.getParticipantsJson().isObject()
-                ? (ObjectNode) match.getParticipantsJson().deepCopy()
-                : objectMapper.createObjectNode();
-
-            if (payload.has("side") && payload.has("delta")) {
-                String side = payload.get("side").asString();
-                int delta = payload.get("delta").asInt();
-                ObjectNode sideNode = root.has(side) && root.get(side).isObject()
-                    ? (ObjectNode) root.get(side)
-                    : objectMapper.createObjectNode();
-                int currentScore = sideNode.has("score") ? sideNode.get("score").asInt() : 0;
-                sideNode.put("score", Math.max(0, currentScore + delta));
-                root.set(side, sideNode);
-            }
-            match.setParticipantsJson(root);
         }
     }
 
-    private String determineWinnerSide(String eventType, JsonNode payload, ObjectNode participants) {
-        if ("DQ_APPLIED".equals(eventType) && payload.has("side")) {
-            String dqSide = payload.get("side").asString("");
-            return "red".equalsIgnoreCase(dqSide) ? "blue" : "red";
+    public EventRules resolveRulesForDivisionRun(UUID divisionRunId, UUID orgId) {
+        DivisionRun divRun = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId).orElse(null);
+        if (divRun == null) {
+            return EventRules.defaults();
         }
-        if (payload.has("winnerSide")) {
-            return payload.get("winnerSide").asString();
+        Division division = divRun.getDivisionId() != null
+            ? divisionRepository.findByIdAndOrgId(divRun.getDivisionId(), orgId).orElse(null)
+            : null;
+        EventConfig eventConfig = divRun.getEventConfigId() != null
+            ? eventConfigRepository.findById(divRun.getEventConfigId()).orElse(null)
+            : null;
+        return effectiveRulesResolver.resolveForDivisionRun(eventConfig, division, divRun);
+    }
+
+    private UUID resolveSidePersonId(MatchOrHeat match, ObjectNode participants, String side) {
+        UUID personId = "red".equals(side) ? match.getCompetitor1PersonId() : match.getCompetitor2PersonId();
+        if (personId == null && participants.has(side) && participants.get(side).hasNonNull("personId")) {
+            try {
+                personId = UUID.fromString(participants.get(side).get("personId").asString(""));
+            } catch (Exception ignored) {
+                // ignore malformed UUID
+            }
         }
-        JsonNode red = participants.get("red");
-        JsonNode blue = participants.get("blue");
-        if (blue != null && "BYE".equalsIgnoreCase(blue.path("publicDisplayName").asString(""))) {
-            return "red";
-        }
-        if (red != null && "BYE".equalsIgnoreCase(red.path("publicDisplayName").asString(""))) {
-            return "blue";
-        }
-        int redScore = red != null ? red.path("score").asInt(0) : 0;
-        int blueScore = blue != null ? blue.path("score").asInt(0) : 0;
-        return redScore >= blueScore ? "red" : "blue";
+        return personId;
     }
 
     private void advanceCompetitorToMatch(UUID targetMatchId, int feederPosition, JsonNode competitorNode, UUID personId) {
@@ -204,6 +269,11 @@ public class ScoreMutationService {
             ObjectNode advancedCompetitor = (ObjectNode) competitorNode.deepCopy();
             advancedCompetitor.put("score", 0);
             advancedCompetitor.put("warnings", 0);
+            advancedCompetitor.put("roundsWon", 0);
+            advancedCompetitor.put("totalPenalties", 0);
+            advancedCompetitor.put("penaltyPoints", 0);
+            advancedCompetitor.put("dqTriggered", false);
+            advancedCompetitor.put("status", "ACTIVE");
             nextParticipants.set(targetSlot, advancedCompetitor);
 
             nextMatch.setParticipantsJson(nextParticipants);

@@ -12,6 +12,7 @@ import java.util.UUID;
 public interface ScoreEventRepository extends JpaRepository<ScoreEvent, UUID> {
     Optional<ScoreEvent> findByIdempotencyKey(UUID idempotencyKey);
     List<ScoreEvent> findByTournamentIdAndSeqNoGreaterThanOrderBySeqNoAsc(UUID tournamentId, long afterSeq);
+    List<ScoreEvent> findByMatchIdOrderBySeqNoAsc(UUID matchId);
     List<ScoreEvent> findTop100ByCloudSyncedAtUtcIsNullOrderBySeqNoAsc();
 
     @Query("SELECT COALESCE(MAX(s.seqNo), 0) FROM ScoreEvent s WHERE s.tournamentId = :tournamentId")

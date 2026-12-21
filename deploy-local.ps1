@@ -90,10 +90,11 @@ if ($Status) {
 
     Write-Host "`nChecking frontend UI endpoints..." -ForegroundColor Gray
     $Frontends = @(
-        @{ Name = "kule-admin UI";  Port = 3000 },
-        @{ Name = "kule-assets UI"; Port = 3001 },
-        @{ Name = "intake UI";      Port = 3003 },
-        @{ Name = "ringside UI";    Port = 3004 }
+        @{ Name = "kule-admin UI";   Port = 3000 },
+        @{ Name = "kule-assets UI";  Port = 3001 },
+        @{ Name = "kule-tracker UI"; Port = 3002 },
+        @{ Name = "intake UI";       Port = 3003 },
+        @{ Name = "ringside UI";     Port = 3004 }
     )
     foreach ($ui in $Frontends) {
         try {
@@ -140,6 +141,7 @@ Write-Host "   Deployment Complete! All services running.  " -ForegroundColor Gr
 Write-Host "===============================================" -ForegroundColor Green
 Write-Host "  - Kuleana Admin UI:      http://localhost:3000" -ForegroundColor Cyan
 Write-Host "  - Kuleana Assets UI:     http://localhost:3001" -ForegroundColor Cyan
+Write-Host "  - Kuleana Tracker UI:    http://localhost:3002" -ForegroundColor Cyan
 Write-Host "  - Kuleana Intake UI:     http://localhost:3003" -ForegroundColor Cyan
 Write-Host "  - Ringside UI:           http://localhost:3004" -ForegroundColor Cyan
 Write-Host "  - Auth Service API:      http://localhost:8081" -ForegroundColor Cyan

@@ -43,6 +43,7 @@ public class QuestionCategoryService {
 
     private final QuestionCategoryRepository categoryRepository;
     private final RegistrationFormVersionRepository formVersionRepository;
+    private final IntakeTrackingService trackingService;
 
     @Transactional
     public List<QuestionCategoryDto> listCategories(UUID orgId, boolean includeArchived) {
@@ -77,12 +78,16 @@ public class QuestionCategoryService {
                 .isActive(req.getIsActive() != null ? req.getIsActive() : true)
                 .build();
 
-        return toDto(categoryRepository.save(category));
+        QuestionCategory saved = categoryRepository.save(category);
+        trackingService.recordAdminEvent(orgId, null, null, "question_category.created",
+                "QUESTION_CATEGORY", saved.getId().toString(), null, null, null);
+        return toDto(saved);
     }
 
     @Transactional
     public QuestionCategoryDto updateCategory(UUID orgId, UUID categoryId, QuestionCategoryRequestDto req) {
         QuestionCategory category = requireCategoryForOrg(orgId, categoryId);
+        Boolean wasActive = category.getIsActive();
 
         if (req.getLabel() != null) {
             if (req.getLabel().isBlank()) {
@@ -100,7 +105,16 @@ public class QuestionCategoryService {
             category.setIsActive(req.getIsActive());
         }
 
-        return toDto(categoryRepository.save(category));
+        QuestionCategory saved = categoryRepository.save(category);
+        String eventType = "question_category.updated";
+        if (Boolean.TRUE.equals(wasActive) && Boolean.FALSE.equals(saved.getIsActive())) {
+            eventType = "question_category.archived";
+        } else if (Boolean.FALSE.equals(wasActive) && Boolean.TRUE.equals(saved.getIsActive())) {
+            eventType = "question_category.restored";
+        }
+        trackingService.recordAdminEvent(orgId, null, null, eventType,
+                "QUESTION_CATEGORY", saved.getId().toString(), null, null, null);
+        return toDto(saved);
     }
 
     @Transactional
@@ -109,10 +123,15 @@ public class QuestionCategoryService {
 
         if (Boolean.TRUE.equals(category.getIsActive()) && isCategoryReferencedInOrgForms(orgId, category.getCode())) {
             category.setIsActive(false);
-            return Optional.of(toDto(categoryRepository.save(category)));
+            QuestionCategory archived = categoryRepository.save(category);
+            trackingService.recordAdminEvent(orgId, null, null, "question_category.archived",
+                    "QUESTION_CATEGORY", archived.getId().toString(), null, null, null);
+            return Optional.of(toDto(archived));
         }
 
         categoryRepository.delete(category);
+        trackingService.recordAdminEvent(orgId, null, null, "question_category.deleted",
+                "QUESTION_CATEGORY", categoryId.toString(), null, null, null);
         return Optional.empty();
     }
 

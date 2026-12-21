@@ -55,6 +55,9 @@ public class BracketAuditLog {
     @Builder.Default
     private JsonNode afterSnapshotJson = JsonNodeFactory.instance.objectNode();
 
+    @Column(name = "reason_code", length = 64)
+    private String reasonCode;
+
     @Column(columnDefinition = "TEXT")
     private String reason;
 

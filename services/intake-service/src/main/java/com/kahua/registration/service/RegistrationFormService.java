@@ -47,6 +47,8 @@ public class RegistrationFormService {
     private final RegistrationFeeRepository feeRepository;
     private final RegistrationMerchandiseRepository merchandiseRepository;
     private final RegistrationTaxConfigRepository taxConfigRepository;
+    private final RegistrationSubmissionRepository submissionRepository;
+    private final IntakeTrackingService trackingService;
     private final ObjectMapper objectMapper;
 
     @Transactional(readOnly = true)
@@ -292,7 +294,10 @@ public class RegistrationFormService {
             form.setIsActive(req.getIsActive());
         }
 
-        return formRepository.save(form);
+        RegistrationForm saved = formRepository.save(form);
+        trackingService.recordAdminEvent(orgId, saved.getId(), null, "form.basics_updated",
+                "FORM", saved.getId().toString(), null, null, null);
+        return saved;
     }
 
     @Transactional
@@ -325,6 +330,9 @@ public class RegistrationFormService {
                 .cutoffWindowsJson(objectMapper.createArrayNode())
                 .build();
         versionRepository.save(draft);
+
+        trackingService.recordAdminEvent(orgId, saved.getId(), draft.getId(), "form.created",
+                "FORM", saved.getId().toString(), null, null, null);
 
         return saved;
     }
@@ -373,6 +381,11 @@ public class RegistrationFormService {
         jobRepository.deleteByFormVersionId(savedDraft.getId());
         saveJobsAndOptionsForVersion(savedDraft, req.getJobs(), req.getOptions());
 
+        ObjectNode meta = objectMapper.createObjectNode();
+        meta.put("version", savedVersion.getVersion());
+        trackingService.recordAdminEvent(orgId, form.getId(), savedVersion.getId(), "form.version_stamped",
+                "FORM_VERSION", savedVersion.getId().toString(), null, null, meta);
+
         return savedVersion;
     }
 
@@ -382,6 +395,15 @@ public class RegistrationFormService {
                 .orElseThrow(() -> new EntityNotFoundException("Form not found: " + formId));
         if (!form.getOrgId().equals(orgId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Form belongs to another organization");
+        }
+
+        if (req.getExpectedUpdatedAtUtc() != null && form.getUpdatedAtUtc() != null) {
+            long skewMillis = Math.abs(java.time.Duration.between(req.getExpectedUpdatedAtUtc(), form.getUpdatedAtUtc()).toMillis());
+            if (skewMillis > 1000L) {
+                throw new FormConcurrencyConflictException(
+                        "Form was modified by another session",
+                        form.getUpdatedAtUtc());
+            }
         }
 
         if (req.getTitle() != null && !req.getTitle().isBlank()) {
@@ -453,10 +475,14 @@ public class RegistrationFormService {
                 || req.getConfigJson() != null || req.getCutoffWindowsJson() != null
                 || req.getJobs() != null || req.getOptions() != null;
 
+        RegistrationFormVersion trackedVersion = null;
+        Integer publishedVersionNum = null;
+        boolean didPublish = false;
         if (hasContent) {
             conditionalLogicEvaluator.validateRoleVisibilityGuardrails(req.getSchemaJson(), req.getLogicRulesJson());
         validateRoleAssignments(req.getSchemaJson());
             if (Boolean.TRUE.equals(req.getPublish())) {
+                didPublish = true;
                 // Publish new official version
                 int nextVersion = versionRepository.findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(formId, 0)
                         .map(v -> v.getVersion() + 1)
@@ -471,6 +497,8 @@ public class RegistrationFormService {
                         .cutoffWindowsJson(req.getCutoffWindowsJson() != null ? req.getCutoffWindowsJson() : objectMapper.createArrayNode())
                         .build();
                 RegistrationFormVersion savedVersion = versionRepository.save(version);
+                trackedVersion = savedVersion;
+                publishedVersionNum = savedVersion.getVersion();
                 RegistrationFormVersion draft = versionRepository.findByFormIdAndVersion(formId, 0).orElse(null);
                 Map<UUID, RegistrationSubOperation> clonedSubOpMap = draft != null
                         ? clonePayStructureFromVersion(draft, savedVersion)
@@ -508,6 +536,7 @@ public class RegistrationFormService {
                     if (req.getCutoffWindowsJson() != null) draft.setCutoffWindowsJson(req.getCutoffWindowsJson());
                 }
                 RegistrationFormVersion savedDraft = versionRepository.save(draft);
+                trackedVersion = savedDraft;
 
                 if (req.getJobs() != null || req.getOptions() != null) {
                     optionRepository.deleteByFormVersionId(savedDraft.getId());
@@ -515,6 +544,17 @@ public class RegistrationFormService {
                     saveJobsAndOptionsForVersion(savedDraft, req.getJobs(), req.getOptions());
                 }
             }
+        }
+
+        ObjectNode saveMeta = objectMapper.createObjectNode();
+        if (didPublish && publishedVersionNum != null) {
+            saveMeta.put("version", publishedVersionNum);
+            trackingService.recordAdminEvent(orgId, form.getId(), trackedVersion != null ? trackedVersion.getId() : null,
+                    "form.published", "FORM", form.getId().toString(), null, null, saveMeta);
+        } else {
+            saveMeta.put("autosave", Boolean.TRUE.equals(req.getAutosave()));
+            trackingService.recordAdminEvent(orgId, form.getId(), trackedVersion != null ? trackedVersion.getId() : null,
+                    "form.draft_saved", "FORM", form.getId().toString(), null, null, saveMeta);
         }
 
         return getAdminFormDetail(orgId, formId);
@@ -1724,12 +1764,32 @@ public class RegistrationFormService {
 
     @Transactional(readOnly = true)
     public List<RegistrationForm> listFormsByOrg(UUID orgId) {
-        return formRepository.findByOrgIdOrderByCreatedAtUtcDesc(orgId);
+        List<RegistrationForm> forms = formRepository.findByOrgIdOrderByCreatedAtUtcDesc(orgId);
+        populateDashboardMetadata(forms);
+        return forms;
     }
 
     @Transactional(readOnly = true)
     public List<RegistrationForm> listAllForms() {
-        return formRepository.findAllByOrderByCreatedAtUtcDesc();
+        List<RegistrationForm> forms = formRepository.findAllByOrderByCreatedAtUtcDesc();
+        populateDashboardMetadata(forms);
+        return forms;
+    }
+
+    private void populateDashboardMetadata(List<RegistrationForm> forms) {
+        for (RegistrationForm form : forms) {
+            UUID formId = form.getId();
+            if (formId == null) continue;
+            Integer publishedVersion = versionRepository
+                    .findTopByFormIdAndVersionGreaterThanOrderByVersionDesc(formId, 0)
+                    .map(RegistrationFormVersion::getVersion)
+                    .orElse(null);
+            boolean hasDraft = versionRepository.findByFormIdAndVersion(formId, 0).isPresent();
+            long submissionCount = submissionRepository.countByFormId(formId);
+            form.setPublishedVersion(publishedVersion);
+            form.setHasDraft(hasDraft);
+            form.setSubmissionCount(submissionCount);
+        }
     }
 
     @Transactional(readOnly = true)
@@ -1875,7 +1935,16 @@ public class RegistrationFormService {
                 .requiresResign(Boolean.TRUE.equals(req.getRequiresResign()))
                 .isActive(req.getIsActive() != null ? req.getIsActive() : true)
                 .build();
-        return agreementTemplateRepository.save(template);
+        AgreementTemplate savedTemplate = agreementTemplateRepository.save(template);
+        String eventType = "MEDICAL_RELEASE".equalsIgnoreCase(savedTemplate.getType())
+                ? "medical_release.saved"
+                : "agreement.created";
+        ObjectNode meta = objectMapper.createObjectNode();
+        meta.put("version", savedTemplate.getVersion());
+        meta.put("templateKey", savedTemplate.getTemplateKey());
+        trackingService.recordAdminEvent(orgId, formId, null, eventType,
+                "AGREEMENT", savedTemplate.getId().toString(), null, null, meta);
+        return savedTemplate;
     }
 
     @Transactional(readOnly = true)
@@ -1929,6 +1998,13 @@ public class RegistrationFormService {
                         .accountUserId(req.getAccountUserId())
                         .build());
         quota.setOverrideMaxSubmissions(req.getOverrideMaxSubmissions());
-        return quotaRepository.save(quota);
+        FormAccountQuota savedQuota = quotaRepository.save(quota);
+        ObjectNode meta = objectMapper.createObjectNode();
+        if (savedQuota.getOverrideMaxSubmissions() != null) {
+            meta.put("overrideMaxSubmissions", savedQuota.getOverrideMaxSubmissions());
+        }
+        trackingService.recordAdminEvent(orgId, formId, null, "quota.upserted",
+                "QUOTA", savedQuota.getId().toString(), null, null, meta);
+        return savedQuota;
     }
 }

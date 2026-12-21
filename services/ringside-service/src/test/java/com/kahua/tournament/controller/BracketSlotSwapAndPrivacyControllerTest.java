@@ -4,6 +4,7 @@ import com.kahua.tournament.dto.ScoreDtos.PublicMatchSummaryDto;
 import com.kahua.tournament.entity.*;
 import com.kahua.tournament.repository.*;
 import com.kahua.tournament.service.BracketService;
+import com.kahua.tournament.service.DivisionAssignmentService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -35,6 +36,7 @@ class BracketSlotSwapAndPrivacyControllerTest {
     @Autowired private DivisionRunRepository divisionRunRepository;
     @Autowired private MatchOrHeatRepository matchOrHeatRepository;
     @Autowired private BracketService bracketService;
+    @Autowired private DivisionAssignmentService divisionAssignmentService;
     @Autowired private BracketController bracketController;
     @Autowired private PublicTournamentController publicTournamentController;
     @Autowired private ObjectMapper objectMapper;
@@ -72,6 +74,7 @@ class BracketSlotSwapAndPrivacyControllerTest {
                 .orgId(orgId).moduleId(module.getId()).personId(p.getId()).build());
         }
 
+        divisionAssignmentService.autoAssignTournament(orgId, tournament.getId(), false, null);
         DivisionRun run = bracketService.generateForDivision(orgId, division.getId(), false);
         assertThat(run).isNotNull();
 
@@ -159,6 +162,7 @@ class BracketSlotSwapAndPrivacyControllerTest {
                 .orgId(orgId).moduleId(module.getId()).personId(p.getId()).build());
         }
 
+        divisionAssignmentService.autoAssignTournament(orgId, tournament.getId(), false, null);
         DivisionRun run = bracketService.generateForDivision(orgId, division.getId(), false);
         List<MatchOrHeat> byeMatches = matchOrHeatRepository
             .findByDivisionRunIdOrderByRoundNumberAscPositionInRoundAsc(run.getId())

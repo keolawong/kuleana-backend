@@ -68,7 +68,7 @@ case "$ACTION" in
             echo ""
         done
         echo "Checking frontend UI endpoints..."
-        for ui in "kule-admin:3000" "kule-assets:3001" "intake:3003" "ringside:3004"; do
+        for ui in "kule-admin:3000" "kule-assets:3001" "kule-tracker:3002" "intake:3003" "ringside:3004"; do
             name="${ui%%:*}"
             port="${ui##*:}"
             printf "  %-18s (%s): " "$name" "$port"
@@ -107,6 +107,7 @@ echo -e "\033[1;32m   Deployment Complete! All services running.  \033[0m"
 echo -e "\033[1;32m===============================================\033[0m"
 echo -e "  - Kuleana Admin UI:      \033[1;36mhttp://localhost:3000\033[0m"
 echo -e "  - Kuleana Assets UI:     \033[1;36mhttp://localhost:3001\033[0m"
+echo -e "  - Kuleana Tracker UI:    \033[1;36mhttp://localhost:3002\033[0m"
 echo -e "  - Kuleana Intake UI:     \033[1;36mhttp://localhost:3003\033[0m"
 echo -e "  - Ringside UI:           \033[1;36mhttp://localhost:3004\033[0m"
 echo -e "  - Auth Service API:      \033[1;36mhttp://localhost:8081\033[0m"

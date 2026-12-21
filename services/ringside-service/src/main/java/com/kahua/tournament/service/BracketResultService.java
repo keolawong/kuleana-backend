@@ -60,6 +60,28 @@ public class BracketResultService {
     }
 
     /**
+     * Returns a structured podium summary for a bracket, supporting both single bronze
+     * and dual-bronze (two #3 placements) configurations.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> getPodiumForBracket(UUID orgId, UUID divisionRunId) {
+        List<BracketResult> results = getResultsForBracket(orgId, divisionRunId);
+        List<BracketResult> first = results.stream().filter(r -> r.getPlacement() == 1).toList();
+        List<BracketResult> second = results.stream().filter(r -> r.getPlacement() == 2).toList();
+        List<BracketResult> third = results.stream().filter(r -> r.getPlacement() == 3).toList();
+        List<BracketResult> fourth = results.stream().filter(r -> r.getPlacement() == 4).toList();
+        return Map.of(
+            "divisionRunId", divisionRunId,
+            "dualBronze", third.size() >= 2,
+            "first", first,
+            "second", second,
+            "third", third,
+            "fourth", fourth,
+            "results", results
+        );
+    }
+
+    /**
      * Returns tournament results. Excludes exhibition brackets by default per locked design decision,
      * while remaining parameterized via includeExhibition for future configurability.
      */

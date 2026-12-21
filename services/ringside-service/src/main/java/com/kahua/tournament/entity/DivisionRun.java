@@ -72,9 +72,20 @@ public class DivisionRun {
     @Column(name = "rules_locked_at_utc")
     private Instant rulesLockedAtUtc;
 
+    @Column(name = "declarations_locked", nullable = false)
+    @Builder.Default
+    private boolean declarationsLocked = false;
+
+    @Column(name = "declarations_locked_at_utc")
+    private Instant declarationsLockedAtUtc;
+
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "locked_rules_json", columnDefinition = "jsonb")
     private JsonNode lockedRulesJson;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "rule_overrides_json", columnDefinition = "jsonb")
+    private JsonNode ruleOverridesJson;
 
     @Column(name = "is_customized", nullable = false)
     @Builder.Default
