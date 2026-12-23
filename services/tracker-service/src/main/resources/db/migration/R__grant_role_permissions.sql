@@ -76,4 +76,11 @@ BEGIN
         REVOKE ALL ON tracker.audit_checkpoint FROM tracker_audit_sealer;
         GRANT SELECT, INSERT ON tracker.audit_checkpoint TO tracker_audit_sealer;
     END IF;
+
+    -- 5. Optional read-only service account (kule_app_ro)
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'kule_app_ro') THEN
+        GRANT USAGE ON SCHEMA tracker TO kule_app_ro;
+        GRANT SELECT ON ALL TABLES IN SCHEMA tracker TO kule_app_ro;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA tracker TO kule_app_ro;
+    END IF;
 END $$;

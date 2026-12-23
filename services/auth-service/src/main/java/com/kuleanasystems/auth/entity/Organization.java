@@ -21,10 +21,13 @@ public class Organization {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
-    @Column(nullable = false, unique = true, length = 64)
+    @Column(name = "org_number", insertable = false, updatable = false)
+    private Integer orgNumber;
+
+    @Column(nullable = false, unique = true, length = 100)
     private String slug;
 
-    @Column(nullable = false, length = 255)
+    @Column(nullable = false, length = 200)
     private String name;
 
     @Column(columnDefinition = "TEXT")
@@ -34,12 +37,8 @@ public class Organization {
     private String logoUrl;
 
     @Builder.Default
-    @Column(nullable = false, length = 32)
-    private String status = "active";
-
-    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
-    @Column(name = "default_application_roles", columnDefinition = "jsonb")
-    private com.fasterxml.jackson.databind.JsonNode defaultApplicationRoles;
+    @Column(nullable = false, length = 20)
+    private String status = "ACTIVE";
 
     @Builder.Default
     @Column(name = "allow_public_registration")
@@ -48,10 +47,6 @@ public class Organization {
     @Builder.Default
     @Column(name = "is_default", nullable = false)
     private Boolean isDefault = false;
-
-    @Builder.Default
-    @Column(name = "default_active_status", length = 32)
-    private String defaultActiveStatus = "active";
 
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)

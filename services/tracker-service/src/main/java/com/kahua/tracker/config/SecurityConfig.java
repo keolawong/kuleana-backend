@@ -1,8 +1,9 @@
 package com.kahua.tracker.config;
 
-import com.kahua.tracker.security.InternalTaskApiKeyFilter;
-import com.kuleanasystems.security.JwtAuthenticationFilter;
-import org.springframework.beans.factory.annotation.Autowired;
+import com.kuleanasystems.security.InternalServiceAuthFilter;
+import com.kuleanasystems.security.context.TenantContextFilter;
+import com.kuleanasystems.security.jwt.JwtAuthenticationFilter;
+import com.kuleanasystems.security.model.PlatformRole;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -14,46 +15,55 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.cors.CorsConfigurationSource;
 
+/**
+ * Tracker-service SecurityFilterChain aligned with {@code shared:security-starter}
+ * ({@code BaseSecurityConfig}): RS256 JWKS verification via {@link JwtAuthenticationFilter},
+ * strict {@code X-Org-Id} enforcement via {@link TenantContextFilter}, actuator locked to
+ * {@code ROLE_KULE_SUPER_ADMIN}, and {@code /api/internal/**} locked to {@code ROLE_SERVICE}
+ * via {@link InternalServiceAuthFilter}.
+ */
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
 public class SecurityConfig {
 
-    @Autowired
-    private JwtAuthenticationFilter jwtAuthenticationFilter;
-
-    @Autowired
-    private InternalTaskApiKeyFilter internalTaskApiKeyFilter;
-
     @Value("${springdoc.swagger-ui.enabled:false}")
     private boolean swaggerEnabled;
 
     @Bean
-    public SecurityFilterChain trackerSecurityFilterChain(HttpSecurity http, CorsConfigurationSource corsConfigurationSource) throws Exception {
+    public SecurityFilterChain trackerSecurityFilterChain(
+            HttpSecurity http,
+            CorsConfigurationSource corsConfigurationSource,
+            InternalServiceAuthFilter internalServiceAuthFilter,
+            JwtAuthenticationFilter jwtAuthenticationFilter,
+            TenantContextFilter tenantContextFilter
+    ) throws Exception {
         http
-            .cors(cors -> cors.configurationSource(corsConfigurationSource))
-            .csrf(csrf -> csrf.disable())
-            .headers(headers -> headers
-                .frameOptions(frameOptions -> frameOptions.deny())
-                .contentSecurityPolicy(csp -> csp.policyDirectives("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none';"))
-            )
-            .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-            .authorizeHttpRequests(auth -> {
-                auth.requestMatchers("/actuator/health", "/actuator/health/**", "/error").permitAll()
-                    .requestMatchers("/actuator/**").hasAnyRole("ADMIN", "SUPERADMIN")
-                    .requestMatchers("/api/internal/tasks/**").hasRole("INTERNAL_TASK");
+                .cors(cors -> cors.configurationSource(corsConfigurationSource))
+                .csrf(csrf -> csrf.disable())
+                .headers(headers -> headers
+                        .frameOptions(frameOptions -> frameOptions.deny())
+                        .contentSecurityPolicy(csp -> csp.policyDirectives(
+                                "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none';"))
+                )
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> {
+                    auth.requestMatchers("/actuator/health", "/actuator/health/**", "/error").permitAll()
+                            .requestMatchers("/actuator/**").hasRole(PlatformRole.KULE_SUPER_ADMIN.name())
+                            .requestMatchers("/api/internal/**").hasRole(PlatformRole.SERVICE.name());
 
-                if (swaggerEnabled) {
-                    auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
-                } else {
-                    auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").denyAll();
-                }
+                    if (swaggerEnabled) {
+                        auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
+                    } else {
+                        auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").denyAll();
+                    }
 
-                auth.anyRequest().authenticated();
-            });
+                    auth.anyRequest().authenticated();
+                });
 
-        http.addFilterBefore(internalTaskApiKeyFilter, UsernamePasswordAuthenticationFilter.class);
+        http.addFilterBefore(internalServiceAuthFilter, UsernamePasswordAuthenticationFilter.class);
         http.addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
+        http.addFilterAfter(tenantContextFilter, JwtAuthenticationFilter.class);
 
         return http.build();
     }

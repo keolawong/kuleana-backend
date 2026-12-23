@@ -7,6 +7,9 @@ import com.kahua.tracker.security.TrackerPermission;
 import com.kahua.tracker.service.v2.DashboardAndStreamService;
 import com.kahua.tracker.service.v2.ProcessDefinitionService;
 import com.kahua.tracker.service.v2.ProcessTransitionService;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -34,8 +37,8 @@ public class ProcessV2Controller {
     private final TrackerAccessService accessService;
 
     @GetMapping("/processes")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.VIEWER)
     public ResponseEntity<CursorPageResponse<ProcessSummaryResponse>> listProcesses(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "50") int limit,
             @RequestParam(required = false) String status,
@@ -49,44 +52,44 @@ public class ProcessV2Controller {
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.PROCESS_READ);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(processTransitionService.searchProcesses(
                 orgId, rootOnly, status, controlState, owner, hop, from, to, q, cursor, limit));
     }
 
     @GetMapping("/processes/{id}")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.VIEWER)
     public ResponseEntity<ProcessSummaryResponse> getProcess(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @PathVariable UUID id,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.PROCESS_READ);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(processTransitionService.getProcess(orgId, id));
     }
 
     @GetMapping("/processes/{id}/children")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.VIEWER)
     public ResponseEntity<CursorPageResponse<ProcessSummaryResponse>> getChildren(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @PathVariable UUID id,
             @RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "50") int limit,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.PROCESS_READ);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(processTransitionService.getChildren(orgId, id, cursor, limit));
     }
 
     @PostMapping("/processes/{id}/children")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.OPERATOR)
     public ResponseEntity<ProcessSummaryResponse> spawnChild(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @PathVariable UUID id,
             @Valid @RequestBody SpawnChildRequest request,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.PROCESS_WRITE);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         ProcessSummaryResponse created = processTransitionService.spawnProcess(
                 orgId, request.processDefCode(), id, request.parentHopId(),
                 request.externalId(), request.idempotencyKey(), request.ownerId(),
@@ -96,66 +99,66 @@ public class ProcessV2Controller {
     }
 
     @GetMapping("/processes/{id}/steps")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.VIEWER)
     public ResponseEntity<List<HopExecutionResponse>> getSteps(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @PathVariable UUID id,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.PROCESS_READ);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(processTransitionService.getSteps(orgId, id));
     }
 
     @PostMapping("/processes/{id}/transitions")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.OPERATOR)
     public ResponseEntity<ProcessTransitionResponse> transition(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @PathVariable UUID id,
             @Valid @RequestBody ProcessTransitionRequest request,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.PROCESS_TRANSITION);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(processTransitionService.transition(
                 orgId, id, accessService.getActorId(auth), accessService.resolveCanonicalRoleNames(auth), request));
     }
 
     @PostMapping("/processes/{id}/overrides")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.OPERATOR)
     public ResponseEntity<ProcessTransitionResponse> requestOverride(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @PathVariable UUID id,
             @Valid @RequestBody ProcessOverrideRequest request,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.PROCESS_OVERRIDE_REQUEST);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(processTransitionService.requestOverride(
                 orgId, id, accessService.getActorId(auth), accessService.resolveCanonicalRoleNames(auth), request));
     }
 
     @GetMapping("/definitions")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.VIEWER)
     public ResponseEntity<List<ProcessDefinitionResponse>> listDefinitions(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.DEFINITION_READ);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(processDefinitionService.listByOrg(orgId));
     }
 
     @GetMapping("/definitions/{id}")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.VIEWER)
     public ResponseEntity<ProcessDefinitionResponse> getDefinition(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @PathVariable UUID id,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.DEFINITION_READ);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(processDefinitionService.getById(orgId, id));
     }
 
     @PostMapping("/definitions")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.MANAGER)
     public ResponseEntity<ProcessDefinitionResponse> publishDefinition(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @Valid @RequestBody CreateProcessDefinitionRequest request,
             Authentication auth
     ) {
@@ -164,31 +167,29 @@ public class ProcessV2Controller {
         } else {
             accessService.requirePermission(auth, TrackerPermission.DEFINITION_MANAGE);
         }
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.status(HttpStatus.CREATED).body(processDefinitionService.createNewVersion(
                 orgId, accessService.getActorId(auth), accessService.resolveCanonicalRoleNames(auth), request));
     }
 
     @GetMapping("/metrics/summary")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.VIEWER)
     public ResponseEntity<MetricsSummaryResponse> getMetricsSummary(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.PROCESS_READ);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(dashboardAndStreamService.getMetricsSummary(orgId));
     }
 
     @GetMapping(value = "/events/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.VIEWER)
     public SseEmitter streamEvents(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId,
-            @RequestParam(required = false) String orgId,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.PROCESS_READ);
-        String effectiveHeader = (orgIdHeader != null && !orgIdHeader.isBlank()) ? orgIdHeader : orgId;
-        UUID resolvedOrgId = accessService.requireOrgId(effectiveHeader, auth);
+        UUID resolvedOrgId = accessService.requireOrgId();
         return dashboardAndStreamService.subscribe(resolvedOrgId, lastEventId);
     }
 }

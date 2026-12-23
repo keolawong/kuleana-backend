@@ -1,5 +1,5 @@
 server:
-  port: ${PORT:8083}
+  port: ${PORT:8082}
   forward-headers-strategy: framework
 
 spring:
@@ -73,14 +73,17 @@ gcp:
   location: ${GCP_LOCATION:us-central1}
   queue-name: ${GCP_QUEUE_NAME:tracker-flow-lz-queue}
 
-app:
-  jwtSecret: ${APP_JWTSECRET}
-  jwtExpirationMs: ${APP_JWT_EXPIRATION_MS:86400000}
-
 security:
+  jwt:
+    jwks-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+    jwks-cache-minutes: ${AUTH_JWKS_CACHE_MINUTES:15}
+  revocation:
+    # Local/test no-op until auth-service internal revocation check endpoint is wired
+    allow-noop: ${SECURITY_REVOCATION_ALLOW_NOOP:true}
+  internal:
+    service-key: ${INTERNAL_TASK_API_KEY:}
   cors:
-    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:4173,http://127.0.0.1:4173,https://test.assets.kahua.com,https://*.web.app,https://*.firebaseapp.com}
-  internal-task-api-key: ${INTERNAL_TASK_API_KEY}
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:8080,http://localhost:3000,http://localhost:3001,http://localhost:5173,http://127.0.0.1:5173,https://test.assets.kahua.com,https://*.web.app,https://*.firebaseapp.com}
 
 tracker:
   audit:

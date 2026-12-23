@@ -7,8 +7,6 @@ import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.OffsetDateTime;
 import java.util.UUID;
-import java.util.List;
-import java.util.ArrayList;
 
 @Entity
 @Table(name = "users", schema = "auth")
@@ -35,12 +33,23 @@ public class User {
     @Column(name = "last_name", length = 100)
     private String lastName;
 
+    @Column(name = "display_name", length = 200)
+    private String displayName;
+
+    @Column(name = "external_sub", length = 255)
+    private String externalSub;
+
+    @Builder.Default
+    @Column(nullable = false, length = 20)
+    private String status = "ACTIVE";
+
+    @Builder.Default
+    @Column(name = "tokens_valid_after", nullable = false)
+    private OffsetDateTime tokensValidAfter = OffsetDateTime.now();
+
     @Column(name = "force_password_change", nullable = false)
     @Builder.Default
     private Boolean forcePasswordChange = false;
-
-    @Column(name = "password_reset_expires_at")
-    private OffsetDateTime passwordResetExpiresAt;
 
     @Column(name = "failed_login_attempts", nullable = false)
     @Builder.Default
@@ -52,10 +61,6 @@ public class User {
 
     @Column(name = "account_locked_until")
     private OffsetDateTime accountLockedUntil;
-
-    @Builder.Default
-    @OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true)
-    private List<UserSecurityQuestion> securityQuestions = new ArrayList<>();
 
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)

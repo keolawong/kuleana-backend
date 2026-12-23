@@ -4,11 +4,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 
 /**
- * Auto-configuration providing a fallback {@link TokenRevocationChecker} bean when a service
- * does not supply its own persistent/distributed implementation (such as auth-service's DB-backed checker).
+ * Auto-configuration providing a no-op {@link TokenRevocationChecker} bean ONLY when explicitly
+ * enabled via {@code security.revocation.allow-noop=true} and no custom bean is defined.
  */
 @AutoConfiguration
 public class TokenRevocationAutoConfiguration {
@@ -17,9 +18,10 @@ public class TokenRevocationAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(TokenRevocationChecker.class)
-    public TokenRevocationChecker fallbackTokenRevocationChecker() {
-        log.warn("No custom TokenRevocationChecker bean found; falling back to no-op checker. "
-                + "Configure a DB/cache-backed TokenRevocationChecker for cross-service revocation enforcement.");
-        return (token, username, issuedAt) -> false;
+    @ConditionalOnProperty(name = "security.revocation.allow-noop", havingValue = "true")
+    public TokenRevocationChecker noopTokenRevocationChecker() {
+        log.warn("security.revocation.allow-noop=true is enabled: using NO-OP TokenRevocationChecker. "
+                + "Do NOT enable this in production; provide a DB/cache-backed TokenRevocationChecker bean.");
+        return (userId, jti, issuedAt) -> false;
     }
 }

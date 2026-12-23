@@ -45,6 +45,7 @@ Required tracker env vars (in addition to `.env.example` base keys): `DB_TRACKER
 
 ## Service Docs & Runbooks
 
+- [Database Credentials & Service Account Setup](scripts/db/README.md) — Neon Dev/Test/Prod endpoints, bootstrapping `kule_app_rw` (WORM-enforced) and `kule_app_ro` via `bootstrap-service-accounts.sql`, `.env` configuration, verification, and password rotation.
 - [Tracker Service README](services/tracker-service/README.md) — v2 hierarchical `ltree` processes, DAG/linear hops, tamper-evident SHA-256 audit ledger, preventative/detective controls, Four-Eyes/SoD, RBAC, batch ingestion, SSE, and v1 `/api/tracking/status` shim.
 - [Tracker Deploy & Audit Incident Runbook](docs/runbooks/tracker-deploy.md) — Neon `tracker_app` vs `tracker_audit_sealer` roles, required secrets (`DB_TRACKER_APP_*`, `DB_SEALER_*`, `INTERNAL_TASK_API_KEY`), Flyway `V22`–`V26`, partition management, `DEAD_LETTER` triage, and tamper response.
 - [Ringside Service README](services/ringside-service/README.md) — EventRules v2, `ATTEMPT_RATIO` (Board Breaking) & Pre-Break Declarations (`V8`), inheritance/locking, state reducer, progression engines, and API endpoints.

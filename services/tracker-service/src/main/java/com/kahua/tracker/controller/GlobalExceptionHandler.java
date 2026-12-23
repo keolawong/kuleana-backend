@@ -1,5 +1,6 @@
 package com.kahua.tracker.controller;
 
+import com.kuleanasystems.security.authz.SegregationOfDutiesException;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -62,6 +63,13 @@ public class GlobalExceptionHandler {
         log.error("Data integrity violation", ex);
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(Map.of("error", "Database constraint violation"));
+    }
+
+    @ExceptionHandler(SegregationOfDutiesException.class)
+    public ResponseEntity<Map<String, String>> handleSegregationOfDuties(SegregationOfDutiesException ex) {
+        log.warn("Segregation of Duties violation: {}", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(Map.of("error", ex.getMessage() != null ? ex.getMessage() : "Segregation of Duties violation"));
     }
 
     @ExceptionHandler(AccessDeniedException.class)

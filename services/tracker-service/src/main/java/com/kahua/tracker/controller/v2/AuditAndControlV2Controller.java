@@ -6,13 +6,18 @@ import com.kahua.tracker.security.TrackerAccessService;
 import com.kahua.tracker.security.TrackerPermission;
 import com.kahua.tracker.service.v2.AuditLedgerService;
 import com.kahua.tracker.service.v2.ControlAndApprovalService;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -26,8 +31,8 @@ public class AuditAndControlV2Controller {
     private final TrackerAccessService accessService;
 
     @GetMapping("/audit/events")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.AUDITOR)
     public ResponseEntity<CursorPageResponse<AuditEventResponse>> listAuditEvents(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @RequestParam(required = false) UUID processId,
             @RequestParam(required = false) UUID rootProcessId,
             @RequestParam(required = false) String actor,
@@ -37,7 +42,7 @@ public class AuditAndControlV2Controller {
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.AUDIT_READ);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         auditLedgerService.recordEvent(
                 orgId, accessService.getActorId(auth), "USER", accessService.resolveCanonicalRoleNames(auth),
                 "AUDIT_READ", "audit_event", processId != null ? processId.toString() : "org:" + orgId,
@@ -48,14 +53,14 @@ public class AuditAndControlV2Controller {
     }
 
     @GetMapping("/audit/verify")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.AUDITOR)
     public ResponseEntity<AuditVerifyResponse> verifyAuditChain(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @RequestParam(required = false) Long from,
             @RequestParam(required = false) Long to,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.AUDIT_VERIFY);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         AuditVerifyResponse result = auditLedgerService.verifyChain(orgId, from, to);
         auditLedgerService.recordEvent(
                 orgId, accessService.getActorId(auth), "USER", accessService.resolveCanonicalRoleNames(auth),
@@ -68,46 +73,46 @@ public class AuditAndControlV2Controller {
     }
 
     @PostMapping("/audit/exports")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.AUDITOR)
     public ResponseEntity<AuditExportResponse> exportAudit(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @RequestBody AuditExportRequest request,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.AUDIT_EXPORT);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(auditLedgerService.exportEvents(
                 orgId, accessService.getActorId(auth), accessService.resolveCanonicalRoleNames(auth), request));
     }
 
     @GetMapping("/approvals")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.VIEWER)
     public ResponseEntity<CursorPageResponse<ApprovalRequestResponse>> listApprovals(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "50") int limit,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.CONTROL_READ);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(controlAndApprovalService.listApprovals(orgId, status, cursor, limit));
     }
 
     @PostMapping("/approvals/{id}/decision")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.APPROVER)
     public ResponseEntity<ApprovalRequestResponse> decideApproval(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @PathVariable UUID id,
             @Valid @RequestBody ApprovalDecisionRequest request,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.APPROVAL_DECIDE);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(controlAndApprovalService.decide(
                 orgId, id, accessService.getActorId(auth), accessService.resolveCanonicalRoleNames(auth), request));
     }
 
     @GetMapping("/controls/findings")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.VIEWER)
     public ResponseEntity<CursorPageResponse<ControlFindingResponse>> listFindings(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String severity,
             @RequestParam(required = false) String cursor,
@@ -115,23 +120,23 @@ public class AuditAndControlV2Controller {
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.CONTROL_READ);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(controlAndApprovalService.listFindings(orgId, status, severity, cursor, limit));
     }
 
     @GetMapping("/controls/definitions")
-    public ResponseEntity<java.util.List<ControlDefinitionResponse>> listControlDefinitions(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.VIEWER)
+    public ResponseEntity<List<ControlDefinitionResponse>> listControlDefinitions(
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.CONTROL_READ);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(controlAndApprovalService.listControlDefinitions(orgId));
     }
 
     @PostMapping("/controls/definitions")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.MANAGER)
     public ResponseEntity<ControlDefinitionResponse> createControlDefinition(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @Valid @RequestBody CreateControlDefinitionRequest request,
             Authentication auth
     ) {
@@ -140,20 +145,20 @@ public class AuditAndControlV2Controller {
         } else {
             accessService.requirePermission(auth, TrackerPermission.CONTROL_MANAGE);
         }
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
-        return ResponseEntity.status(org.springframework.http.HttpStatus.CREATED)
+        UUID orgId = accessService.requireOrgId();
+        return ResponseEntity.status(HttpStatus.CREATED)
                 .body(controlAndApprovalService.createControlDefinition(
                         orgId, accessService.getActorId(auth), accessService.resolveCanonicalRoleNames(auth), request));
     }
 
     @GetMapping("/processes/{id}/controls")
-    public ResponseEntity<java.util.List<ControlEvaluationResponse>> listProcessControls(
-            @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.VIEWER)
+    public ResponseEntity<List<ControlEvaluationResponse>> listProcessControls(
             @PathVariable UUID id,
             Authentication auth
     ) {
         accessService.requirePermission(auth, TrackerPermission.CONTROL_READ);
-        UUID orgId = accessService.requireOrgId(orgIdHeader, auth);
+        UUID orgId = accessService.requireOrgId();
         return ResponseEntity.ok(controlAndApprovalService.listProcessControlEvaluations(orgId, id));
     }
 }

@@ -1,6 +1,7 @@
 package com.kahua.tracker.service;
 
 import com.google.cloud.tasks.v2.*;
+import com.kuleanasystems.security.InternalServiceAuthFilter;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -29,8 +30,8 @@ public class CloudTasksService {
     @Value("${cloud.run.url:#{null}}")
     private String configuredCloudRunUrl;
 
-    @Value("${security.internal-task-api-key:default-internal-key-change-me}")
-    private String internalApiKey = "default-internal-key-change-me";
+    @Value("${security.internal.service-key:default-internal-key-change-me}")
+    private String internalServiceKey = "default-internal-key-change-me";
 
     private CloudTasksClient cloudTasksClient;
 
@@ -102,33 +103,6 @@ public class CloudTasksService {
         return "https://tracker-service-515872944260.us-central1.run.app";
     }
 
-    public void enqueueLandingZoneTask(UUID landingZoneId) {
-        String baseUrl = resolveBaseUrl();
-        String url = baseUrl + "/api/internal/tasks/process-landing-zone/" + landingZoneId;
-
-        try {
-            CloudTasksClient client = getClient();
-            String queuePath = QueueName.of(projectId, location, queueName).toString();
-
-            Task task = Task.newBuilder()
-                    .setHttpRequest(
-                            HttpRequest.newBuilder()
-                                    .setUrl(url)
-                                    .setHttpMethod(HttpMethod.POST)
-                                    .putHeaders("X-Internal-Task-Key", internalApiKey)
-                                    .putHeaders("Content-Type", "application/json")
-                                    .build()
-                    )
-                    .build();
-
-            Task createdTask = client.createTask(queuePath, task);
-            log.info("Enqueued Cloud Task [{}] with target URL [{}] for Landing Zone record [{}]", createdTask.getName(), url, landingZoneId);
-        } catch (Exception e) {
-            log.error("Failed to enqueue Cloud Task for Landing Zone record [{}] with target URL [{}]", landingZoneId, url, e);
-            throw new RuntimeException("Could not enqueue background processing task", e);
-        }
-    }
-
     public void enqueueBatchTask(UUID batchId) {
         String baseUrl = resolveBaseUrl();
         String url = baseUrl + "/api/internal/tasks/process-batch/" + batchId;
@@ -142,7 +116,7 @@ public class CloudTasksService {
                             HttpRequest.newBuilder()
                                     .setUrl(url)
                                     .setHttpMethod(HttpMethod.POST)
-                                    .putHeaders("X-Internal-Task-Key", internalApiKey)
+                                    .putHeaders(InternalServiceAuthFilter.HEADER_INTERNAL_KEY, internalServiceKey)
                                     .putHeaders("Content-Type", "application/json")
                                     .build()
                     )

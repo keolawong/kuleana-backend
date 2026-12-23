@@ -40,8 +40,8 @@ public class RateLimitFilter implements Filter {
         String path = httpRequest.getRequestURI();
 
         if (isRateLimitedAuthEndpoint(path)) {
-            // Rely on server.forward-headers-strategy=framework for trusted client IP resolution
-            String clientIp = httpRequest.getRemoteAddr();
+            // Rely on server.forward-headers-strategy=framework and fall back to first X-Forwarded-For hop
+            String clientIp = resolveClientIp(httpRequest);
             String key = clientIp != null ? clientIp : "unknown";
             Bucket bucket = cache.get(key, this::createNewBucket);
 
@@ -58,11 +58,24 @@ public class RateLimitFilter implements Filter {
         }
     }
 
+    private String resolveClientIp(HttpServletRequest request) {
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            String first = forwarded.split(",")[0].trim();
+            if (!first.isEmpty()) {
+                return first;
+            }
+        }
+        return request.getRemoteAddr();
+    }
+
     private boolean isRateLimitedAuthEndpoint(String path) {
         if (path == null) {
             return false;
         }
         return path.equals("/api/auth/login")
+                || path.equals("/api/auth/refresh")
+                || path.equals("/api/auth/switch-org")
                 || path.equals("/api/auth/register")
                 || path.equals("/api/auth/reset-password")
                 || path.equals("/api/auth/link-account")

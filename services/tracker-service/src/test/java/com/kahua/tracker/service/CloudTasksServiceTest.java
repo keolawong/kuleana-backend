@@ -110,7 +110,7 @@ class CloudTasksServiceTest {
     }
 
     @Test
-    void enqueueLandingZoneTask_shouldReuseClientAcrossInvocations() {
+    void enqueueBatchTask_shouldReuseClientAcrossInvocations() {
         CloudTasksClient mockClient = mock(CloudTasksClient.class);
         when(mockClient.createTask(anyString(), any(Task.class))).thenReturn(Task.newBuilder().setName("task-123").build());
         cloudTasksService.setClient(mockClient);
@@ -118,8 +118,8 @@ class CloudTasksServiceTest {
         UUID id1 = UUID.randomUUID();
         UUID id2 = UUID.randomUUID();
 
-        cloudTasksService.enqueueLandingZoneTask(id1);
-        cloudTasksService.enqueueLandingZoneTask(id2);
+        cloudTasksService.enqueueBatchTask(id1);
+        cloudTasksService.enqueueBatchTask(id2);
 
         verify(mockClient, times(2)).createTask(anyString(), any(Task.class));
     }
