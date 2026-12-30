@@ -69,7 +69,7 @@ public class BaseSecurityConfig {
                 .authorizeHttpRequests(auth -> {
                     auth.requestMatchers("/.well-known/jwks.json", "/error").permitAll()
                             .requestMatchers("/api/auth/login", "/api/auth/refresh", "/api/auth/logout",
-                                    "/api/auth/register", "/api/auth/sso/**").permitAll()
+                                    "/api/auth/register", "/api/auth/registration-config", "/api/auth/sso/**").permitAll()
                             .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
                             .requestMatchers("/actuator/**").hasRole(PlatformRole.KULE_SUPER_ADMIN.name())
                             .requestMatchers("/api/internal/**").hasRole(PlatformRole.SERVICE.name());

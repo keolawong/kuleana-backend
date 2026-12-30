@@ -4,8 +4,10 @@ import com.kuleanasystems.auth.dto.AuthDtos;
 import com.kuleanasystems.auth.entity.Organization;
 import com.kuleanasystems.auth.entity.RefreshToken;
 import com.kuleanasystems.auth.entity.User;
+import com.kuleanasystems.auth.repository.AccessGroupRepository;
 import com.kuleanasystems.auth.repository.OrganizationRepository;
 import com.kuleanasystems.auth.repository.RefreshTokenRepository;
+import com.kuleanasystems.auth.repository.UserAccessGroupRepository;
 import com.kuleanasystems.auth.repository.UserRepository;
 import com.kuleanasystems.security.context.OrgContext;
 import com.kuleanasystems.security.jwt.JwtTokenProvider;
@@ -55,8 +57,12 @@ class AuthServiceV2Test {
         auditLogService = mock(AuditLogService.class);
         jwtTokenProvider = new JwtTokenProvider(new RsaKeyProvider(), Duration.ofMinutes(15));
         passwordEncoder = new BCryptPasswordEncoder();
+        AccessGroupRepository accessGroupRepo = mock(AccessGroupRepository.class);
+        UserAccessGroupRepository userAccessGroupRepo = mock(UserAccessGroupRepository.class);
+        CaptchaVerificationService captchaVerificationService = mock(CaptchaVerificationService.class);
         authService = new AuthService(
-                userRepo, orgRepo, refreshRepo, effectiveAccessService,
+                userRepo, orgRepo, accessGroupRepo, userAccessGroupRepo,
+                refreshRepo, effectiveAccessService, captchaVerificationService,
                 auditLogService, jwtTokenProvider, passwordEncoder
         );
         when(refreshRepo.save(any(RefreshToken.class))).thenAnswer(inv -> inv.getArgument(0));

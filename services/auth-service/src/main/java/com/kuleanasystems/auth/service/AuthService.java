@@ -1,11 +1,15 @@
 package com.kuleanasystems.auth.service;
 
 import com.kuleanasystems.auth.dto.AuthDtos;
+import com.kuleanasystems.auth.entity.AccessGroup;
 import com.kuleanasystems.auth.entity.Organization;
 import com.kuleanasystems.auth.entity.RefreshToken;
 import com.kuleanasystems.auth.entity.User;
+import com.kuleanasystems.auth.entity.UserAccessGroup;
+import com.kuleanasystems.auth.repository.AccessGroupRepository;
 import com.kuleanasystems.auth.repository.OrganizationRepository;
 import com.kuleanasystems.auth.repository.RefreshTokenRepository;
+import com.kuleanasystems.auth.repository.UserAccessGroupRepository;
 import com.kuleanasystems.auth.repository.UserRepository;
 import com.kuleanasystems.security.context.OrgContext;
 import com.kuleanasystems.security.jwt.JwtTokenProvider;
@@ -55,11 +59,20 @@ public class AuthService {
 
     private final UserRepository userRepository;
     private final OrganizationRepository organizationRepository;
+    private final AccessGroupRepository accessGroupRepository;
+    private final UserAccessGroupRepository userAccessGroupRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final EffectiveAccessService effectiveAccessService;
+    private final CaptchaVerificationService captchaVerificationService;
     private final AuditLogService auditLogService;
     private final JwtTokenProvider jwtTokenProvider;
     private final PasswordEncoder passwordEncoder;
+
+    @Value("${security.captcha.turnstile.enabled:true}")
+    private boolean captchaEnabled = true;
+
+    @Value("${security.captcha.turnstile.site-key:1x00000000000000000000AA}")
+    private String turnstileSiteKey = "1x00000000000000000000AA";
 
     @Value("${security.jwt.refresh-token-ttl-days:7}")
     private long refreshTokenTtlDays = 7;
@@ -69,6 +82,105 @@ public class AuthService {
 
     @Value("${security.cookie.secure:true}")
     private boolean cookieSecure = true;
+
+    @Transactional(readOnly = true)
+    public AuthDtos.RegistrationConfigResponse getRegistrationConfig(String appName, String orgSlug) {
+        Organization org = resolveRegistrationOrg(orgSlug);
+        String resolvedApp = (appName != null && !appName.isBlank()) ? appName.trim().toLowerCase() : "admin";
+        String displayTitle = switch (resolvedApp) {
+            case "tracker" -> "Kuleana Tracker";
+            case "assets" -> "Kuleana Assets";
+            case "intake" -> "Kuleana Intake";
+            case "ringside" -> "Ringside";
+            default -> "Kuleana Admin";
+        };
+        return new AuthDtos.RegistrationConfigResponse(
+                resolvedApp,
+                displayTitle,
+                org != null ? org.getSlug() : null,
+                org != null ? org.getName() : null,
+                captchaEnabled,
+                turnstileSiteKey
+        );
+    }
+
+    @Transactional
+    public AuthDtos.RegisterResponse register(AuthDtos.RegisterRequest request, HttpServletRequest httpReq) {
+        String remoteIp = httpReq != null ? httpReq.getRemoteAddr() : null;
+        if (!captchaVerificationService.verifyCaptcha(request.captchaToken(), remoteIp)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Security verification challenge failed.");
+        }
+
+        String username = request.username().trim();
+        String firstName = request.firstName().trim();
+        String lastName = request.lastName().trim();
+
+        if (userRepository.findByUsernameIgnoreCase(username).isPresent()) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "An account with username '" + username + "' already exists."
+            );
+        }
+
+        try {
+            PasswordValidator.validate(request.password(), username, firstName, lastName);
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
+        }
+
+        String displayName = (firstName + " " + lastName).trim();
+        User user = User.builder()
+                .username(username)
+                .passwordHash(passwordEncoder.encode(request.password()))
+                .firstName(firstName)
+                .lastName(lastName)
+                .displayName(displayName.isEmpty() ? username : displayName)
+                .status("ACTIVE")
+                .tokensValidAfter(OffsetDateTime.now(ZoneOffset.UTC))
+                .forcePasswordChange(false)
+                .failedLoginAttempts(0)
+                .lockoutRound(0)
+                .build();
+        user = userRepository.save(user);
+
+        Organization org = resolveRegistrationOrg(request.organizationSlug());
+        UUID orgId = org != null ? org.getId() : null;
+        if (org != null) {
+            UUID finalUserId = user.getId();
+            Optional<AccessGroup> defaultGroup = accessGroupRepository.findByOrgIdAndSlugIgnoreCase(org.getId(), "members")
+                    .or(() -> accessGroupRepository.findByOrgIdAndSlugIgnoreCase(org.getId(), "viewers"))
+                    .or(() -> accessGroupRepository.findByOrgIdAndSlugIgnoreCase(org.getId(), "users"));
+            defaultGroup.filter(g -> Boolean.TRUE.equals(g.getIsActive())).ifPresent(g ->
+                    userAccessGroupRepository.save(UserAccessGroup.builder()
+                            .userId(finalUserId)
+                            .groupId(g.getId())
+                            .assignedBy(finalUserId)
+                            .build())
+            );
+        }
+
+        auditLogService.record(
+                user.getId(), user.getUsername(), "REGISTER",
+                null, orgId, "USER", user.getId(),
+                false, null, null, null, httpReq
+        );
+
+        return new AuthDtos.RegisterResponse(
+                user.getId(),
+                user.getUsername(),
+                user.getDisplayName(),
+                user.getStatus(),
+                orgId,
+                "Registration successful! Please login."
+        );
+    }
+
+    private Organization resolveRegistrationOrg(String orgSlug) {
+        if (orgSlug != null && !orgSlug.isBlank()) {
+            return organizationRepository.findBySlugIgnoreCase(orgSlug.trim()).orElse(null);
+        }
+        return organizationRepository.findFirstByIsDefaultTrue().orElse(null);
+    }
 
     @Transactional
     public AuthDtos.SessionResponse login(

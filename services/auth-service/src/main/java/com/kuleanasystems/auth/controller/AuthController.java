@@ -11,6 +11,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -20,6 +21,24 @@ import org.springframework.web.bind.annotation.*;
 public class AuthController {
 
     private final AuthService authService;
+
+    @PublicEndpoint
+    @GetMapping("/registration-config")
+    public AuthDtos.RegistrationConfigResponse registrationConfig(
+            @RequestParam(required = false, defaultValue = "admin") String app,
+            @RequestParam(required = false) String org
+    ) {
+        return authService.getRegistrationConfig(app, org);
+    }
+
+    @PublicEndpoint
+    @PostMapping("/register")
+    public ResponseEntity<AuthDtos.RegisterResponse> register(
+            @Valid @RequestBody AuthDtos.RegisterRequest request,
+            HttpServletRequest httpReq
+    ) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(authService.register(request, httpReq));
+    }
 
     @PublicEndpoint
     @PostMapping("/login")

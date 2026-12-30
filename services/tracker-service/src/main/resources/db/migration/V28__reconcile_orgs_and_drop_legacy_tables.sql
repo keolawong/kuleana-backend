@@ -9,17 +9,29 @@
 SET search_path TO tracker, public;
 
 -- ============================================================================
--- 1. Drop Legacy Auth Compatibility Views (created by V15 / V17 / V19)
+-- 1. Drop Legacy Auth Compatibility Views / Tables (from V1–V15 / V17 / V19)
 -- ============================================================================
-DROP VIEW IF EXISTS tracker.user_applications CASCADE;
-DROP VIEW IF EXISTS tracker.role_pages CASCADE;
-DROP VIEW IF EXISTS tracker.role_permissions CASCADE;
-DROP VIEW IF EXISTS tracker.user_roles CASCADE;
-DROP VIEW IF EXISTS tracker.user_security_questions CASCADE;
-DROP VIEW IF EXISTS tracker.pages CASCADE;
-DROP VIEW IF EXISTS tracker.permissions CASCADE;
-DROP VIEW IF EXISTS tracker.roles CASCADE;
-DROP VIEW IF EXISTS tracker.users CASCADE;
+DO $$
+DECLARE
+    v_name TEXT;
+    v_kind CHAR;
+BEGIN
+    FOREACH v_name IN ARRAY ARRAY[
+        'user_applications', 'role_pages', 'role_permissions', 'user_roles',
+        'user_security_questions', 'pages', 'permissions', 'roles', 'users'
+    ] LOOP
+        SELECT c.relkind INTO v_kind
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'tracker' AND c.relname = v_name;
+
+        IF v_kind = 'v' THEN
+            EXECUTE format('DROP VIEW IF EXISTS tracker.%I CASCADE', v_name);
+        ELSIF v_kind IN ('r', 'p') THEN
+            EXECUTE format('DROP TABLE IF EXISTS tracker.%I CASCADE', v_name);
+        END IF;
+    END LOOP;
+END $$;
 
 -- ============================================================================
 -- 2. Drop Legacy v1 Tracker Tables (replaced by v2 process_* & audit_* model)

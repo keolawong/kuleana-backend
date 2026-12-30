@@ -25,6 +25,44 @@ public final class AuthDtos {
     ) {
     }
 
+    public record SecurityQuestionAnswer(
+            String question,
+            String answer
+    ) {
+    }
+
+    public record RegisterRequest(
+            @NotBlank String username,
+            @NotBlank String password,
+            @NotBlank String firstName,
+            @NotBlank String lastName,
+            String appName,
+            String organizationSlug,
+            String captchaToken,
+            List<SecurityQuestionAnswer> securityQuestions
+    ) {
+    }
+
+    public record RegisterResponse(
+            UUID id,
+            String username,
+            String displayName,
+            String status,
+            UUID organizationId,
+            String message
+    ) {
+    }
+
+    public record RegistrationConfigResponse(
+            String appName,
+            String displayTitle,
+            String organizationSlug,
+            String organizationName,
+            boolean requireCaptcha,
+            String turnstileSiteKey
+    ) {
+    }
+
     public record UserSummary(
             UUID id,
             String username,
