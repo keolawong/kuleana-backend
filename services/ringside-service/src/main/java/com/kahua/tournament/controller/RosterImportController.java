@@ -3,7 +3,7 @@ package com.kahua.tournament.controller;
 import com.kahua.tournament.entity.*;
 import com.kahua.tournament.repository.*;
 import com.kahua.tournament.service.ReferenceSeedService;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.tournament.security.TournamentTenantUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
@@ -76,7 +76,7 @@ public class RosterImportController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         tournamentRepository.findByIdAndOrgId(tournamentId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Tournament not found"));
 
@@ -216,7 +216,7 @@ public class RosterImportController {
         @RequestBody CsvImportRequest request,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         tournamentRepository.findByIdAndOrgId(tournamentId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Tournament not found"));
 

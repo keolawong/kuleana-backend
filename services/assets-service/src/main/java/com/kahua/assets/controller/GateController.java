@@ -53,9 +53,7 @@ public class GateController {
             @RequestParam(required = false) Instant updatedAt,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader) {
 
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        String targetOrgStr = (orgId != null) ? orgId.toString() : orgIdHeader;
-        UUID effectiveOrgId = com.kuleanasystems.security.TenantSecurityUtil.resolveEffectiveOrgId(targetOrgStr, auth);
+        UUID effectiveOrgId = com.kahua.assets.security.AssetTenantUtil.resolveEffectiveOrgId(orgIdHeader, orgId);
 
         List<Gate> gates = gateService.searchGates(
                 gateId, operationId, effectiveOrgId, name, isActive, cashBanksRequiredForBusy, cashBanksRequiredForModerate,

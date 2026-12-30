@@ -110,9 +110,8 @@ services:
         aliases:
           - tracker-service
 
-  # Assets Service (Spring Boot 4 / Java 25 - asset schema) [Wave 2+ Shelved]
+  # Assets Service (Spring Boot 4 / Java 25 - asset schema) [Wave 2 Active]
   assets-service:
-    profiles: ["shelved"]
     build:
       context: .
       dockerfile: docker/Dockerfile.service
@@ -127,12 +126,14 @@ services:
       <<: *common-env
       PORT: 8083
       SERVER_PORT: 8083
+      AUTH_JWKS_URI: ${AUTH_JWKS_URI:-http://auth-service:8081/.well-known/jwks.json}
       DB_APP_USER: ${DB_ASSET_APP_USER:-${DB_APP_USER:-asset_app}}
       DB_APP_PASSWORD: ${DB_ASSET_APP_PASSWORD:-${DB_APP_PASSWORD:-placeholder}}
       SPRING_DATASOURCE_URL: jdbc:postgresql://${DB_HOST:?set DB_HOST in .env}/${DB_NAME:?set DB_NAME in .env}?sslmode=${DB_SSLMODE:-require}&currentSchema=asset
       SPRING_FLYWAY_URL: jdbc:postgresql://${DB_HOST:?set DB_HOST in .env}/${DB_NAME:?set DB_NAME in .env}?sslmode=${DB_SSLMODE:-require}&currentSchema=asset
       SPRING_FLYWAY_SCHEMAS: "asset"
       SPRING_FLYWAY_DEFAULT_SCHEMA: "asset"
+      SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER: ${DB_ASSET_APP_USER:-${DB_APP_USER:-asset_app}}
     healthcheck:
       <<: *healthcheck-defaults
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8083/actuator/health || exit 1"]
@@ -141,9 +142,8 @@ services:
         aliases:
           - assets-service
 
-  # Intake Service (Spring Boot 4 / Java 25 - registration schema) [Wave 2+ Shelved]
+  # Intake Service (Spring Boot 4 / Java 25 - registration schema) [Wave 3 Active]
   intake-service:
-    profiles: ["shelved"]
     build:
       context: .
       dockerfile: docker/Dockerfile.service
@@ -158,12 +158,14 @@ services:
       <<: *common-env
       PORT: 8084
       SERVER_PORT: 8084
+      AUTH_JWKS_URI: ${AUTH_JWKS_URI:-http://auth-service:8081/.well-known/jwks.json}
       DB_APP_USER: ${DB_INTAKE_APP_USER:-${DB_APP_USER:-intake_app}}
       DB_APP_PASSWORD: ${DB_INTAKE_APP_PASSWORD:-${DB_APP_PASSWORD:-placeholder}}
       SPRING_DATASOURCE_URL: jdbc:postgresql://${DB_HOST:?set DB_HOST in .env}/${DB_NAME:?set DB_NAME in .env}?sslmode=${DB_SSLMODE:-require}&currentSchema=registration
       SPRING_FLYWAY_URL: jdbc:postgresql://${DB_HOST:?set DB_HOST in .env}/${DB_NAME:?set DB_NAME in .env}?sslmode=${DB_SSLMODE:-require}&currentSchema=registration
       SPRING_FLYWAY_SCHEMAS: "registration"
       SPRING_FLYWAY_DEFAULT_SCHEMA: "registration"
+      SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER: ${DB_INTAKE_APP_USER:-${DB_APP_USER:-intake_app}}
       RINGSIDE_BASE_URL: http://ringside-service:8085
       ASSETS_BASE_URL: http://assets-service:8083
     healthcheck:
@@ -175,9 +177,8 @@ services:
           - intake-service
           - registration-service
 
-  # Ringside Service (Spring Boot 4 / Java 25 - tournament schema) [Wave 2+ Shelved]
+  # Ringside Service (Spring Boot 4 / Java 25 - tournament schema) [Wave 4 Active]
   ringside-service:
-    profiles: ["shelved"]
     build:
       context: .
       dockerfile: docker/Dockerfile.service
@@ -192,12 +193,14 @@ services:
       <<: *common-env
       PORT: 8085
       SERVER_PORT: 8085
+      AUTH_JWKS_URI: ${AUTH_JWKS_URI:-http://auth-service:8081/.well-known/jwks.json}
       DB_APP_USER: ${DB_RINGSIDE_APP_USER:-${DB_APP_USER:-ringside_app}}
       DB_APP_PASSWORD: ${DB_RINGSIDE_APP_PASSWORD:-${DB_APP_PASSWORD:-placeholder}}
       SPRING_DATASOURCE_URL: jdbc:postgresql://${DB_HOST:?set DB_HOST in .env}/${DB_NAME:?set DB_NAME in .env}?sslmode=${DB_SSLMODE:-require}&currentSchema=tournament
       SPRING_FLYWAY_URL: jdbc:postgresql://${DB_HOST:?set DB_HOST in .env}/${DB_NAME:?set DB_NAME in .env}?sslmode=${DB_SSLMODE:-require}&currentSchema=tournament
       SPRING_FLYWAY_SCHEMAS: "tournament"
       SPRING_FLYWAY_DEFAULT_SCHEMA: "tournament"
+      SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER: ${DB_RINGSIDE_APP_USER:-${DB_APP_USER:-ringside_app}}
       TOURNAMENT_MODE: ${TOURNAMENT_MODE:-CLOUD}
       REGISTRATION_BASE_URL: http://intake-service:8084
     healthcheck:
@@ -226,6 +229,18 @@ services:
       kule-admin:
         condition: service_started
       kule-tracker:
+        condition: service_started
+      assets-service:
+        condition: service_healthy
+      kule-assets:
+        condition: service_started
+      intake-service:
+        condition: service_healthy
+      intake:
+        condition: service_started
+      ringside-service:
+        condition: service_healthy
+      ringside:
         condition: service_started
     networks:
       - kuleana-net
@@ -262,9 +277,8 @@ services:
     networks:
       - kuleana-net
 
-  # Kuleana Assets Frontend (Vite / React / Nginx Unprivileged) [Wave 2+ Shelved]
+  # Kuleana Assets Frontend (Vite / React / Nginx Unprivileged) [Wave 2 Active]
   kule-assets:
-    profiles: ["shelved"]
     build:
       context: ../kuleana-frontend
       dockerfile: docker/Dockerfile.assets
@@ -282,9 +296,8 @@ services:
     networks:
       - kuleana-net
 
-  # Kuleana Intake Frontend (Vite / React / Nginx Unprivileged) [Wave 2+ Shelved]
+  # Kuleana Intake Frontend (Vite / React / Nginx Unprivileged) [Wave 3 Active]
   intake:
-    profiles: ["shelved"]
     build:
       context: ../kuleana-frontend
       dockerfile: docker/Dockerfile.intake
@@ -302,9 +315,8 @@ services:
     networks:
       - kuleana-net
 
-  # Ringside Tournament Runner Frontend (Vite / React / Nginx Unprivileged) [Wave 2+ Shelved]
+  # Ringside Tournament Runner Frontend (Vite / React / Nginx Unprivileged) [Wave 4 Active]
   ringside:
-    profiles: ["shelved"]
     build:
       context: ../kuleana-frontend
       dockerfile: docker/Dockerfile.ringside

@@ -9,7 +9,7 @@ import com.kahua.tournament.repository.PersonRoleRepository;
 import com.kahua.tournament.repository.TournamentModuleRepository;
 import com.kahua.tournament.service.DivisionAssignmentService;
 import com.kahua.tournament.service.PersonQueryService;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.tournament.security.TournamentTenantUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -46,7 +46,7 @@ public class PersonController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         if (page != null || size != null) {
             int p = Math.max(0, page != null ? page : 0);
             int s = Math.min(200, Math.max(1, size != null ? size : 50));
@@ -70,7 +70,7 @@ public class PersonController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(personQueryService.listPersonsAll(orgId, tournamentId, query).payload());
     }
 
@@ -81,7 +81,7 @@ public class PersonController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(personQueryService.getPerson(orgId, tournamentId, personId));
     }
 
@@ -91,7 +91,7 @@ public class PersonController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Person person = Person.builder()
             .orgId(orgId)
             .firstName((String) body.get("firstName"))
@@ -116,7 +116,7 @@ public class PersonController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Person person = personRepository.findByIdAndOrgId(personId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Person not found"));
         if (body.containsKey("firstName")) person.setFirstName((String) body.get("firstName"));
@@ -142,7 +142,7 @@ public class PersonController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Person person = personRepository.findByIdAndOrgId(personId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Person not found"));
         person.setInfoChangedAckAtUtc(Instant.now());
@@ -155,7 +155,7 @@ public class PersonController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(personRoleRepository.findByTournamentIdAndOrgIdAndIsActiveTrue(tournamentId, orgId));
     }
 
@@ -166,7 +166,7 @@ public class PersonController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         UUID personId = UUID.fromString(String.valueOf(body.get("personId")));
         UUID roleId = UUID.fromString(String.valueOf(body.get("roleId")));
         return ResponseEntity.ok(personRoleRepository
@@ -189,7 +189,7 @@ public class PersonController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(moduleCompetitorRepository.findByModuleIdAndOrgIdAndIsActiveTrue(moduleId, orgId));
     }
 
@@ -200,7 +200,7 @@ public class PersonController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         UUID personId = UUID.fromString(String.valueOf(body.get("personId")));
         ModuleCompetitor saved = moduleCompetitorRepository.findByModuleIdAndPersonIdAndOrgId(moduleId, personId, orgId)
             .map(existing -> {

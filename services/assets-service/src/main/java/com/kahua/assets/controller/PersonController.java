@@ -5,7 +5,7 @@ import com.kahua.assets.dto.PersonDto;
 import com.kahua.assets.dto.PersonPatchDto;
 import com.kahua.assets.entity.Person;
 import com.kahua.assets.service.PersonService;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.assets.security.AssetTenantUtil;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -33,9 +33,8 @@ public class PersonController {
     public ResponseEntity<Person> createPerson(
             @Valid @RequestBody PersonDto personDto,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         String targetOrgStr = personDto.getOrgId() != null ? personDto.getOrgId().toString() : orgIdHeader;
-        UUID effectiveOrgId = TenantSecurityUtil.resolveEffectiveOrgId(targetOrgStr, auth);
+        UUID effectiveOrgId = AssetTenantUtil.resolveEffectiveOrgId(targetOrgStr, null);
         personDto.setOrgId(effectiveOrgId != null ? effectiveOrgId : BALLOON_FIESTA_ORG_ID);
 
         Person createdPerson = personService.createPerson(personDto);
@@ -46,14 +45,13 @@ public class PersonController {
     public ResponseEntity<List<Person>> bulkCreatePersons(
             @Valid @RequestBody List<PersonBulkDto> dtos,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        UUID effectiveOrgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID effectiveOrgId = AssetTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         UUID targetOrgId = effectiveOrgId != null ? effectiveOrgId : BALLOON_FIESTA_ORG_ID;
 
         for (PersonBulkDto dto : dtos) {
             if (dto.getOrgId() == null) {
                 dto.setOrgId(targetOrgId);
-            } else if (!TenantSecurityUtil.isMemberOf(auth, dto.getOrgId())) {
+            } else if (!AssetTenantUtil.isMemberOf(dto.getOrgId())) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied to org: " + dto.getOrgId());
             }
         }
@@ -66,9 +64,8 @@ public class PersonController {
     public ResponseEntity<Person> updatePerson(
             @PathVariable UUID personId,
             @RequestBody PersonPatchDto personPatchDto) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         Person existing = personService.getPersonById(personId);
-        if (existing.getOrgId() != null && !TenantSecurityUtil.isMemberOf(auth, existing.getOrgId())) {
+        if (existing.getOrgId() != null && !AssetTenantUtil.isMemberOf(existing.getOrgId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied to person in another organization");
         }
         Person updatedPerson = personService.updatePerson(personId, personPatchDto);
@@ -77,9 +74,8 @@ public class PersonController {
 
     @GetMapping("/{personId}")
     public ResponseEntity<Person> getPersonById(@PathVariable UUID personId) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         Person person = personService.getPersonById(personId);
-        if (person.getOrgId() != null && !TenantSecurityUtil.isMemberOf(auth, person.getOrgId())) {
+        if (person.getOrgId() != null && !AssetTenantUtil.isMemberOf(person.getOrgId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied to person in another organization");
         }
         return ResponseEntity.ok(person);
@@ -104,9 +100,7 @@ public class PersonController {
             @RequestParam(required = false) String updatedBy,
             @RequestParam(required = false) Instant updatedAt) {
 
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        String targetOrgStr = (orgId != null) ? orgId.toString() : orgIdHeader;
-        UUID effectiveOrgId = TenantSecurityUtil.resolveEffectiveOrgId(targetOrgStr, auth);
+        UUID effectiveOrgId = AssetTenantUtil.resolveEffectiveOrgId(orgIdHeader, orgId);
 
         List<Person> persons = personService.searchPersons(
                 personId, effectiveOrgId, firstName, lastName, notes, externalId,

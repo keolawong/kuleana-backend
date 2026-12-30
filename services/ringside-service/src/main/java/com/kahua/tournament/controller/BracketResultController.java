@@ -3,7 +3,7 @@ package com.kahua.tournament.controller;
 import com.kahua.tournament.entity.BracketResult;
 import com.kahua.tournament.entity.DivisionRun;
 import com.kahua.tournament.service.BracketResultService;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.tournament.security.TournamentTenantUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -28,7 +28,7 @@ public class BracketResultController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         UUID divisionRunId = UUID.fromString(String.valueOf(body.get("divisionRunId")));
         UUID personId = UUID.fromString(String.valueOf(body.get("personId")));
         int placement = ((Number) body.get("placement")).intValue();
@@ -42,7 +42,7 @@ public class BracketResultController {
         @RequestBody List<Map<String, Object>> items,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(bracketResultService.recordBatchResults(orgId, divisionRunId, items));
     }
 
@@ -52,7 +52,7 @@ public class BracketResultController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(bracketResultService.getResultsForBracket(orgId, divisionRunId));
     }
 
@@ -62,7 +62,7 @@ public class BracketResultController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(bracketResultService.getPodiumForBracket(orgId, divisionRunId));
     }
 
@@ -73,7 +73,7 @@ public class BracketResultController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(bracketResultService.getResultsForTournament(orgId, tournamentId, includeExhibition));
     }
 
@@ -83,7 +83,7 @@ public class BracketResultController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(bracketResultService.finalizeBracket(orgId, divisionRunId));
     }
 
@@ -93,7 +93,7 @@ public class BracketResultController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(bracketResultService.autoFinalizeUncontested(orgId, tournamentId));
     }
 
@@ -103,7 +103,7 @@ public class BracketResultController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         bracketResultService.deleteResult(orgId, resultId);
         return ResponseEntity.noContent().build();
     }
@@ -114,7 +114,7 @@ public class BracketResultController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         bracketResultService.clearBracketResults(orgId, divisionRunId);
         return ResponseEntity.noContent().build();
     }

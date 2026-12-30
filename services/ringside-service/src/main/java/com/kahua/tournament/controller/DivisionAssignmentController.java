@@ -4,7 +4,7 @@ import com.kahua.tournament.service.DivisionAssignmentService;
 import com.kahua.tournament.service.DivisionAssignmentService.AssignmentItemDto;
 import com.kahua.tournament.service.DivisionAssignmentService.AssignmentListResponse;
 import com.kahua.tournament.service.DivisionAssignmentService.AutoAssignResponse;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.tournament.security.TournamentTenantUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -29,7 +29,7 @@ public class DivisionAssignmentController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(
             divisionAssignmentService.autoAssignTournament(orgId, tournamentId, resetOverrides, resolveActorId(auth))
         );
@@ -44,7 +44,7 @@ public class DivisionAssignmentController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(
             divisionAssignmentService.listAssignments(orgId, tournamentId, status, moduleId, q)
         );
@@ -58,7 +58,7 @@ public class DivisionAssignmentController {
         @RequestBody(required = false) Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         UUID divisionId = parseUuid(body != null ? body.get("divisionId") : null);
         String reason = body != null && body.get("reason") != null ? String.valueOf(body.get("reason")) : null;
         return ResponseEntity.ok(

@@ -6,7 +6,7 @@ import com.kahua.tournament.entity.*;
 import com.kahua.tournament.repository.*;
 import com.kahua.tournament.service.EffectiveRulesResolver;
 import com.kahua.tournament.service.TournamentSseService;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.tournament.security.TournamentTenantUtil;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -49,7 +49,7 @@ public class AdminTournamentController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         List<Tournament> all = tournamentRepository.findByOrgIdOrderByCreatedAtUtcDesc(orgId);
         if (!includeArchived) {
             all = all.stream().filter(t -> !"ARCHIVED".equalsIgnoreCase(t.getStatus())).toList();
@@ -63,7 +63,7 @@ public class AdminTournamentController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Tournament saved = tournamentRepository.save(Tournament.builder()
             .orgId(orgId)
             .name((String) body.getOrDefault("name", "Untitled Tournament"))
@@ -90,7 +90,7 @@ public class AdminTournamentController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Tournament tournament = tournamentRepository.findByIdAndOrgId(tournamentId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Tournament not found"));
         if (body.containsKey("name")) tournament.setName((String) body.get("name"));
@@ -140,7 +140,7 @@ public class AdminTournamentController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Tournament tournament = tournamentRepository.findByIdAndOrgId(tournamentId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Tournament not found"));
         List<Ring> rings = ringRepository.findByTournamentIdOrderByDisplayOrderAsc(tournamentId);
@@ -165,7 +165,7 @@ public class AdminTournamentController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Ring ring = ringRepository.save(Ring.builder()
             .orgId(orgId)
             .tournamentId(tournamentId)
@@ -183,7 +183,7 @@ public class AdminTournamentController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(eventConfigRepository.findByOrgIdOrderByNameAsc(orgId));
     }
 
@@ -194,7 +194,7 @@ public class AdminTournamentController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         String scoringEngineType = (String) body.getOrDefault("scoringEngineType", "SINGLE_ELIMINATION");
         String scoreboardTemplate = (String) body.getOrDefault("scoreboardTemplate", "ADAPTIVE_V2");
         JsonNode rawRules = objectMapper.valueToTree(body.getOrDefault("rulesJson", Map.of()));
@@ -218,7 +218,7 @@ public class AdminTournamentController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         EventConfig cfg = eventConfigRepository.findByIdAndOrgId(eventConfigId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("EventConfig not found"));
         if (body.containsKey("name")) cfg.setName((String) body.get("name"));
@@ -243,7 +243,7 @@ public class AdminTournamentController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         DivisionRun div = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("DivisionRun not found"));
         String ringIdStr = (String) body.get("ringId");
@@ -263,7 +263,7 @@ public class AdminTournamentController {
         @RequestBody Map<String, String> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         DivisionRun div = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("DivisionRun not found"));
         if (div.getRulesLockedAtUtc() != null) {
@@ -287,7 +287,7 @@ public class AdminTournamentController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         DivisionRun divRun = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("DivisionRun not found"));
         Division division = divRun.getDivisionId() != null
@@ -321,7 +321,7 @@ public class AdminTournamentController {
         @RequestParam(defaultValue = "REPLACE") String mode,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         DivisionRun divRun = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("DivisionRun not found"));
         if (divRun.getRulesLockedAtUtc() != null) {
@@ -367,7 +367,7 @@ public class AdminTournamentController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         @SuppressWarnings("unchecked")
         List<String> ids = (List<String>) body.getOrDefault("divisionRunIds", body.getOrDefault("divisionIds", List.of()));
         JsonNode ruleOverrides = body.containsKey("ruleOverrides") ? objectMapper.valueToTree(body.get("ruleOverrides")) : null;
@@ -431,7 +431,7 @@ public class AdminTournamentController {
         if (request.reasonCode() == null || request.reasonCode().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "reasonCode is required for emergency rule override");
         }
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         DivisionRun divRun = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("DivisionRun not found"));
         Division division = divRun.getDivisionId() != null
@@ -522,7 +522,7 @@ public class AdminTournamentController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Tournament t = tournamentRepository.findByIdAndOrgId(tournamentId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Tournament not found"));
         ObjectNode settings = t.getSettingsJson() != null && t.getSettingsJson().isObject()
@@ -541,7 +541,7 @@ public class AdminTournamentController {
         @RequestBody Map<String, String> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Tournament t = tournamentRepository.findByIdAndOrgId(tournamentId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Tournament not found"));
         ObjectNode settings = t.getSettingsJson() != null && t.getSettingsJson().isObject()

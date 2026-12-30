@@ -1,0 +1,52 @@
+# Change Tracker
+
+**Branch:** `feat/unified-org-access-control` (`kuleana-backend` + `kuleana-frontend`)  
+**Updated:** 2026-12-30
+
+---
+
+## Completed
+
+### Committed & Pushed
+- **`kuleana-backend` (`8c552a2`)**
+  - Wired `SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER` in `docker-compose.yml` for per-service DB roles.
+  - Applied `chmod +x` to `gradlew` and `deploy-local.sh`.
+  - Guarded legacy `tracker-service` Flyway migrations (`V15`, `V17`–`V20`, `V28`) with idempotent checks.
+  - Restored `GET /api/auth/registration-config` and `POST /api/auth/register` on V6 schema (no auto-admin grants); added `permitAll()` entry in `BaseSecurityConfig.java` and updated `AuthServiceV2Test.java`.
+- **`kuleana-frontend` (`b5b10bd`)**
+  - Added `VITE_BASE_PATH` (`/access/`, `/tracker/`) in `Dockerfile.admin` / `Dockerfile.tracker` and Nginx sub-path asset rewrites for direct ports (`:3000`, `:3001`).
+  - Preserved query strings (`$is_args$args`) on gateway `301` redirects.
+  - Fixed cross-app SSO in `packages/auth/src/AuthContext.jsx` (`/api/auth/refresh` fallback + storing `accessToken`), `SsoProtectedRoute.jsx` (same-origin `/access`), and `returnUrl.js` (allowlisted `:8080` and `:3004`).
+- **Neon Dev**
+  - Configured `.env` secrets (`JWT_SECRET`, `INTERNAL_TASK_API_KEY`, `INTERNAL_SERVICE_KEY`) and per-app DB credentials.
+  - Registered `keolawong` and promoted to `KULE_SUPER_ADMIN` + `org-admins` (`balloon-fiesta`, `default-org`).
+
+### Working Locally (Uncommitted)
+- **`kuleana-backend`**
+  - Migrated `assets-service` (10 controllers, `AssetTenantUtil`, `SecurityConfig`, `application.yaml`), `intake-service` (2 controllers, `IntakeTenantUtil`, `SecurityConfig`, `application.yml`), and `ringside-service` (12 controllers, `TournamentTenantUtil`, `SecurityConfig`, `application.yml`) to `OrgContextHolder`, RS256 JWKS (`AUTH_JWKS_URI`), and `TenantContextFilter`.
+  - Fixed `ASSETS_BASE_URL` default (`8082` → `8083`) in `intake-service` and `.env.example`.
+  - Added `R__grant_role_permissions.sql` for `asset`, `registration`, and `tournament` schemas.
+  - Added `V7__enable_wave2_plus_sub_apps.sql` and applied live to Neon Dev (released `assets`, `intake`, `ringside` and enabled them for `balloon-fiesta` and `default-org`).
+  - Unshelved all Wave 2–4 services and UIs in `docker-compose.yml`; all 11 containers healthy and passing `200 OK` smoke checks.
+  - Updated `README.md`, `.env.example`, `docs/runbooks/tracker-deploy.md`, and `docs/runbooks/ringside-deploy.md`.
+- **`kuleana-frontend`**
+  - Added `VITE_BASE_PATH` (`/assets/`, `/intake/`, `/ringside/`) and Nginx sub-path asset rewrites for `:3002`–`:3004`.
+  - Fixed duplicate `proxy_read_timeout` in `docker/nginx-assets.conf`.
+  - Added `/assets/`, `/intake/`, `/ringside/`, `/api/*`, and SSE proxy routes to `docker/nginx-gateway.conf`.
+  - Updated `apps/kule-assets` (`App.jsx`, `AuthContext.jsx`, `ProtectedRoute.jsx`) for basename routing, `/api/auth/refresh` fallback, V6 `accessibleApps` / `appTiers` / `isSuperAdmin`, and redirected `/landing-zone` → `/`.
+  - Added `basename` to `BrowserRouter` in `apps/intake/src/main.jsx` and `apps/ringside/src/main.jsx`.
+  - Added `tesseract.js: false` under `allowBuilds` in `pnpm-workspace.yaml`.
+  - Updated `README.md`.
+
+---
+
+## Open Tasks
+
+- [ ] QA AppSwitcher, OrgSwitcher, and core flows across `/access/`, `/tracker/`, `/assets/`, `/intake/`, and `/ringside/` as super admin and as a non-admin user.
+- [ ] Commit and push uncommitted changes in both repos via `/cap` (stay on `feat/unified-org-access-control`).
+- [ ] Restart `auth-service` once so Flyway records `V7__enable_wave2_plus_sub_apps.sql` in `auth.flyway_schema_history`.
+- [ ] Migrate `apps/kule-assets` from legacy `ProtectedRoute.jsx` / `PAGE_/...` roles to shared `@kule/auth` `AppGuard` and `KuleAppShell`.
+- [ ] Wrap `apps/intake` and `apps/ringside` protected routes with `AppGuard` and adopt `KuleAppShell`.
+- [ ] Run full test suites for `assets-service`, `intake-service`, and `ringside-service` (update stale `TenantSecurityUtil` comment in `RegistrationIntegrationTest.java`).
+- [ ] For Test/Prod: provision GCP Secret Manager secrets (`DB_*`, `AUTH_RSA_*`, `INTERNAL_TASK_API_KEY`, `DB_SEALER_*`), run `flyway repair` once on pre-existing DBs (`tracker` `V15`–`V20`/`V28`), and verify `V7`.
+- [ ] Clean up minor gateway console warnings (`/vite.svg`, `/favicon.ico` 404s; inline theme script CSP warning).

@@ -5,7 +5,7 @@ import com.kahua.assets.dto.OperationPatchDto;
 import com.kahua.assets.entity.Operation;
 import com.kahua.assets.repository.OperationRepository;
 import com.kahua.assets.service.OperationService;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.assets.security.AssetTenantUtil;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -35,9 +35,8 @@ public class OperationController {
     public ResponseEntity<Operation> createOperation(
             @Valid @RequestBody OperationDto operationDto,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         String targetOrgStr = operationDto.getOrgId() != null ? operationDto.getOrgId().toString() : orgIdHeader;
-        UUID effectiveOrgId = TenantSecurityUtil.resolveEffectiveOrgId(targetOrgStr, auth);
+        UUID effectiveOrgId = AssetTenantUtil.resolveEffectiveOrgId(targetOrgStr, null);
 
         if (effectiveOrgId == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Organization ID is required to create an operation");
@@ -57,12 +56,11 @@ public class OperationController {
         Operation existing = operationRepository.findById(operationId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Operation not found"));
 
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (existing.getOrgId() != null && !TenantSecurityUtil.isMemberOf(auth, existing.getOrgId())) {
+        if (existing.getOrgId() != null && !AssetTenantUtil.isMemberOf(existing.getOrgId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied to operation's organization");
         }
 
-        if (operationPatchDto.getOrgId() != null && !TenantSecurityUtil.isMemberOf(auth, operationPatchDto.getOrgId())) {
+        if (operationPatchDto.getOrgId() != null && !AssetTenantUtil.isMemberOf(operationPatchDto.getOrgId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied to target organization");
         }
 
@@ -88,9 +86,7 @@ public class OperationController {
             @RequestParam(required = false) String updatedBy,
             @RequestParam(required = false) Instant updatedAt) {
 
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        String targetOrgStr = (orgId != null) ? orgId.toString() : orgIdHeader;
-        UUID effectiveOrgId = TenantSecurityUtil.resolveEffectiveOrgId(targetOrgStr, auth);
+        UUID effectiveOrgId = AssetTenantUtil.resolveEffectiveOrgId(orgIdHeader, orgId);
 
         List<Operation> operations = operationService.searchOperations(
                 operationId, effectiveOrgId, name, startDate, endDate, locationName,

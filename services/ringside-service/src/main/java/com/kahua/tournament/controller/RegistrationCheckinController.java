@@ -4,7 +4,7 @@ import com.kahua.tournament.entity.*;
 import com.kahua.tournament.repository.*;
 import com.kahua.tournament.service.CsvImportExportService;
 import com.kahua.tournament.service.ReferenceSeedService;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.tournament.security.TournamentTenantUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -45,7 +45,7 @@ public class RegistrationCheckinController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(buildTournamentPersonSummaries(orgId, tournamentId));
     }
 
@@ -55,7 +55,7 @@ public class RegistrationCheckinController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(buildTournamentPersonSummaries(orgId, tournamentId));
     }
 
@@ -67,7 +67,7 @@ public class RegistrationCheckinController {
         @RequestBody Map<String, List<UUID>> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         int count = toggleRole(orgId, tournamentId, body.getOrDefault("personIds", List.of()), "BADGE_PRINTED", true);
         return ResponseEntity.ok(Map.of("updated", count));
     }
@@ -80,7 +80,7 @@ public class RegistrationCheckinController {
         @RequestBody Map<String, List<UUID>> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         int count = toggleRole(orgId, tournamentId, body.getOrDefault("personIds", List.of()), "BADGE_PRINTED", false);
         return ResponseEntity.ok(Map.of("updated", count));
     }
@@ -93,7 +93,7 @@ public class RegistrationCheckinController {
         @RequestBody Map<String, List<UUID>> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         int count = toggleRole(orgId, tournamentId, body.getOrDefault("personIds", List.of()), "CHECKED_IN", true);
         return ResponseEntity.ok(Map.of("updated", count));
     }
@@ -106,7 +106,7 @@ public class RegistrationCheckinController {
         @RequestBody Map<String, List<UUID>> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         int count = toggleRole(orgId, tournamentId, body.getOrDefault("personIds", List.of()), "CHECKED_IN", false);
         return ResponseEntity.ok(Map.of("updated", count));
     }
@@ -123,7 +123,7 @@ public class RegistrationCheckinController {
         @RequestParam("file") MultipartFile file,
         Authentication auth
     ) throws IOException {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(csvService.importPersonsCsv(orgId, tournamentId, file.getInputStream()));
     }
 
@@ -139,7 +139,7 @@ public class RegistrationCheckinController {
         @RequestParam("file") MultipartFile file,
         Authentication auth
     ) throws IOException {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(csvService.importDivisionsCsv(orgId, tournamentId, file.getInputStream()));
     }
 
@@ -149,7 +149,7 @@ public class RegistrationCheckinController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return csvResponse("schools_export.csv", csvService.exportSchoolsCsv(orgId, tournamentId));
     }
 
@@ -160,7 +160,7 @@ public class RegistrationCheckinController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return csvResponse("bracket_results.csv", csvService.exportResultsCsv(orgId, tournamentId, includeExhibition));
     }
 

@@ -4,7 +4,7 @@ import com.kahua.registration.dto.*;
 import com.kahua.registration.entity.TrackingCategory;
 import com.kahua.registration.entity.TrackingSource;
 import com.kahua.registration.service.IntakeTrackingService;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.registration.security.IntakeTenantUtil;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -101,7 +101,7 @@ public class TrackingController {
     }
 
     private UUID resolveRequiredOrgId(String orgIdHeader, Authentication auth) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = IntakeTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         if (orgId == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "X-Org-Id header is required");
         }

@@ -1,6 +1,6 @@
 # Runbook: Ringside Docker Deploy & Troubleshooting
 
-Applies to `kuleana-ringside-service` (`:8085`) and `kuleana-ringside-ui` (`:3004`) on Docker network `kuleana-backend_kuleana-net`.
+Applies to `kuleana-ringside-service` (`:8085`) and `kuleana-ringside-ui` (`:3004`, gateway `http://localhost:8080/ringside/`) on Docker network `kuleana-backend_kuleana-net`.
 
 ## 1. Clean Build (Prevent Stale JARs)
 
@@ -31,9 +31,9 @@ docker build -f docker/Dockerfile.service `
 
 Ensure required environment variables are set (never commit real secrets):
 - `DB_HOST`, `DB_NAME`, `DB_SSLMODE`, `DB_MIGRATION_USER`, `DB_MIGRATION_PASSWORD`
-- `DB_RINGSIDE_APP_USER` / `DB_RINGSIDE_APP_PASSWORD` (for `docker-compose.yml`) or `DB_APP_USER` / `DB_APP_PASSWORD`
-- `JWT_SECRET` (mapped to `APP_JWTSECRET`)
-- **`INTERNAL_TASK_API_KEY`** (mandatory in `1.1.0-SNAPSHOT` — container fails to boot with `PlaceholderResolutionException: Could not resolve placeholder 'INTERNAL_TASK_API_KEY'` if omitted)
+- `DB_RINGSIDE_APP_USER` / `DB_RINGSIDE_APP_PASSWORD` (for `docker-compose.yml`, passed to Flyway via `SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER`) or `DB_APP_USER` / `DB_APP_PASSWORD`
+- `AUTH_JWKS_URI` (defaults to `http://auth-service:8081/.well-known/jwks.json`; RS256 JWKS verification via `shared:security-starter`)
+- **`INTERNAL_TASK_API_KEY`** (mandatory — container fails to boot with `PlaceholderResolutionException` if omitted)
 
 With a complete `.env`:
 
@@ -52,10 +52,10 @@ docker logs kuleana-ringside-service --tail 80 | Select-String "Flyway|DbMigrate
 Invoke-RestMethod -Uri "http://localhost:8085/actuator/health" -TimeoutSec 5
 # Expected: {"groups":["liveness","readiness"],"status":"UP"}
 
-# 3. Frontend UI and reverse proxy through Nginx
-Invoke-WebRequest -Uri "http://localhost:3004" -UseBasicParsing -TimeoutSec 5 | Select-Object StatusCode
-Invoke-WebRequest -Uri "http://localhost:3004/api/public/tournaments" -UseBasicParsing -TimeoutSec 5 | Select-Object StatusCode
-# Expected: HTTP 200 on both
+# 3. Frontend UI (gateway & direct) and reverse proxy
+curl -s -o /dev/null -w "gateway /ringside/ -> %{http_code}\n" http://localhost:8080/ringside/
+curl -s -o /dev/null -w "direct :3004/      -> %{http_code}\n" http://localhost:3004/
+curl -s -o /dev/null -w "public API         -> %{http_code}\n" http://localhost:8080/api/public/tournaments
 ```
 
 ## 4. Known Troubleshooting Issues

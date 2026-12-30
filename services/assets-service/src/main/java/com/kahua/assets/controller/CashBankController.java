@@ -73,9 +73,7 @@ public class CashBankController {
             @RequestParam(required = false) String updatedBy,
             @RequestParam(required = false) Instant updatedAt) {
 
-        org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        String targetOrgStr = (orgId != null) ? orgId.toString() : orgIdHeader;
-        UUID effectiveOrgId = com.kuleanasystems.security.TenantSecurityUtil.resolveEffectiveOrgId(targetOrgStr, auth);
+        UUID effectiveOrgId = com.kahua.assets.security.AssetTenantUtil.resolveEffectiveOrgId(orgIdHeader, orgId);
 
         List<CashBank> cashBanks = cashBankService.searchCashBanks(
                 cashBankId, bankName, startingAmount, officialCount, count100s, count50s,

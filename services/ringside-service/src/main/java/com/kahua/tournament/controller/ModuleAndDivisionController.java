@@ -12,7 +12,7 @@ import com.kahua.tournament.repository.TournamentModuleRepository;
 import com.kahua.tournament.service.BracketService;
 import com.kahua.tournament.service.DivisionService;
 import com.kahua.tournament.service.EffectiveRulesResolver;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.tournament.security.TournamentTenantUtil;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -50,7 +50,7 @@ public class ModuleAndDivisionController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(moduleRepository.findByTournamentIdAndOrgIdOrderByNameAsc(tournamentId, orgId));
     }
 
@@ -61,7 +61,7 @@ public class ModuleAndDivisionController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         String name = (String) body.get("name");
         return ResponseEntity.ok(moduleRepository.save(TournamentModule.builder()
             .orgId(orgId)
@@ -82,7 +82,7 @@ public class ModuleAndDivisionController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         TournamentModule module = moduleRepository.findByIdAndOrgId(moduleId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Module not found"));
         if (body.containsKey("name")) module.setName((String) body.get("name"));
@@ -100,7 +100,7 @@ public class ModuleAndDivisionController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         List<UUID> moduleIds = moduleRepository.findByTournamentIdAndOrgIdAndIsActiveTrueOrderByNameAsc(tournamentId, orgId)
             .stream()
             .map(TournamentModule::getId)
@@ -118,7 +118,7 @@ public class ModuleAndDivisionController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Division saved = divisionRepository.save(buildDivisionFromMap(orgId, body));
         bracketService.syncBracketsForDivisions(orgId, List.of(saved));
         return ResponseEntity.ok(saved);
@@ -131,7 +131,7 @@ public class ModuleAndDivisionController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         UUID defaultModuleId = parseUuid(body.get("moduleId"));
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> items = (List<Map<String, Object>>) body.getOrDefault("divisions", List.of());
@@ -155,7 +155,7 @@ public class ModuleAndDivisionController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Division div = divisionRepository.findByIdAndOrgId(divisionId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Division not found"));
         if (body.containsKey("name")) div.setName((String) body.get("name"));
@@ -187,7 +187,7 @@ public class ModuleAndDivisionController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Division div = divisionRepository.findByIdAndOrgId(divisionId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Division not found"));
         EventConfig cfg = resolveEventConfigForDivision(div, orgId);
@@ -212,7 +212,7 @@ public class ModuleAndDivisionController {
         @RequestParam(defaultValue = "REPLACE") String mode,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Division div = divisionRepository.findByIdAndOrgId(divisionId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Division not found"));
 
@@ -248,7 +248,7 @@ public class ModuleAndDivisionController {
         @Valid @RequestBody BulkRuleOverrideRequest request,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         boolean replaceMode = "REPLACE".equalsIgnoreCase(request.mode());
         List<EffectiveRulesResponse> responses = new ArrayList<>();
 
@@ -289,7 +289,7 @@ public class ModuleAndDivisionController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Map<String, Object> specMap = new java.util.HashMap<>(body);
         specMap.put("moduleId", moduleId.toString());
         if (!specMap.containsKey("name")) {
@@ -305,7 +305,7 @@ public class ModuleAndDivisionController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(divisionService.getEventCoverageSummary(orgId, moduleId));
     }
 
@@ -352,7 +352,7 @@ public class ModuleAndDivisionController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(divisionService.getCompetitorsForDivision(orgId, divisionId));
     }
 

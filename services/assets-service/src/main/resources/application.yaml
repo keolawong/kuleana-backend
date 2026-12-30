@@ -1,5 +1,6 @@
 server:
-  port: ${PORT:8081}
+  port: ${PORT:8083}
+  forward-headers-strategy: framework
 
 spring:
   application:
@@ -62,8 +63,15 @@ logging:
     level: "%5p [${spring.application.name},%X{traceId:-},%X{spanId:-}]"
 
 security:
+  jwt:
+    jwks-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+    jwks-cache-minutes: ${AUTH_JWKS_CACHE_MINUTES:15}
+  revocation:
+    allow-noop: ${SECURITY_REVOCATION_ALLOW_NOOP:true}
+  internal:
+    service-key: ${INTERNAL_TASK_API_KEY:}
   cors:
-    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:4173,http://127.0.0.1:4173,https://test.assets.kahua.com,https://*.web.app,https://*.firebaseapp.com}
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:8080,http://localhost:3000,http://localhost:3001,http://localhost:3002,http://localhost:5173,http://127.0.0.1:5173,https://test.assets.kahua.com,https://*.web.app,https://*.firebaseapp.com}
   rate-limit:
     bulk-per-minute: ${RATE_LIMIT_BULK_PER_MIN:10}
 

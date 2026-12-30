@@ -93,7 +93,6 @@ public class ShiftController {
     }
 
     private UUID resolveOrgId(String orgIdHeader) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        return com.kuleanasystems.security.TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        return com.kahua.assets.security.AssetTenantUtil.resolveEffectiveOrgId(orgIdHeader);
     }
 }

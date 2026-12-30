@@ -3,7 +3,7 @@ package com.kahua.tournament.controller;
 import com.kahua.tournament.entity.*;
 import com.kahua.tournament.repository.*;
 import com.kahua.tournament.service.ReferenceSeedService;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.tournament.security.TournamentTenantUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -35,7 +35,7 @@ public class AdminReferenceController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(referenceSeedService.ensureOrgDefaults(orgId));
     }
 
@@ -44,7 +44,7 @@ public class AdminReferenceController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(collectionRepository.findByOrgIdAndIsActiveTrueOrderByNameAsc(orgId));
     }
 
@@ -54,7 +54,7 @@ public class AdminReferenceController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         TournamentCollection col = collectionRepository.findByOrgIdAndNameAndTournamentIdIsNull(orgId, name)
             .orElseThrow(() -> new IllegalArgumentException("Collection not found: " + name));
         return ResponseEntity.ok(
@@ -67,7 +67,7 @@ public class AdminReferenceController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(rankRepository.findByOrgIdOrderByDisplayOrderAsc(orgId));
     }
 
@@ -77,7 +77,7 @@ public class AdminReferenceController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         String displayText = (String) body.get("displayText");
         String valueText = (String) body.getOrDefault("valueText", displayText);
         int displayOrder = body.get("displayOrder") instanceof Number n ? n.intValue() : 0;
@@ -97,7 +97,7 @@ public class AdminReferenceController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Rank rank = rankRepository.findByIdAndOrgId(rankId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Rank not found"));
         if (body.containsKey("displayText")) rank.setDisplayText((String) body.get("displayText"));
@@ -114,7 +114,7 @@ public class AdminReferenceController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(rankGroupRepository.findByTournamentIdAndOrgIdOrderByNameAsc(tournamentId, orgId));
     }
 
@@ -125,7 +125,7 @@ public class AdminReferenceController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         String name = (String) body.get("name");
         return ResponseEntity.ok(rankGroupRepository.save(RankGroup.builder()
             .orgId(orgId)
@@ -144,7 +144,7 @@ public class AdminReferenceController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         RankGroup rg = rankGroupRepository.findByIdAndOrgId(rankGroupId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("RankGroup not found"));
         if (body.containsKey("name")) rg.setName((String) body.get("name"));
@@ -161,7 +161,7 @@ public class AdminReferenceController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(rankGroupRankRepository.findByRankGroupIdAndOrgIdAndIsActiveTrue(rankGroupId, orgId));
     }
 
@@ -172,7 +172,7 @@ public class AdminReferenceController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         UUID rankId = UUID.fromString(String.valueOf(body.get("rankId")));
         return ResponseEntity.ok(rankGroupRankRepository.findByRankGroupIdAndRankIdAndOrgId(rankGroupId, rankId, orgId)
             .map(existing -> {
@@ -192,7 +192,7 @@ public class AdminReferenceController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         RankGroupRank rgr = rankGroupRankRepository.findByIdAndOrgId(id, orgId)
             .orElseThrow(() -> new IllegalArgumentException("RankGroupRank not found"));
         rgr.setActive(false);
@@ -205,7 +205,7 @@ public class AdminReferenceController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(schoolRepository.findByOrgIdOrderByNameAsc(orgId));
     }
 
@@ -215,7 +215,7 @@ public class AdminReferenceController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         String name = (String) body.get("name");
         UUID stateItemId = body.get("stateItemId") != null ? UUID.fromString(String.valueOf(body.get("stateItemId"))) : null;
         return ResponseEntity.ok(schoolRepository.save(School.builder()
@@ -238,7 +238,7 @@ public class AdminReferenceController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         School school = schoolRepository.findByIdAndOrgId(schoolId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("School not found"));
         if (body.containsKey("name")) school.setName((String) body.get("name"));
@@ -260,7 +260,7 @@ public class AdminReferenceController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(roleRepository.findByOrgIdAndIsActiveTrueOrderByNameAsc(orgId));
     }
 }

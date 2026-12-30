@@ -1,0 +1,31 @@
+-- R__grant_role_permissions.sql
+-- Repeatable Flyway migration enforcing least-privilege runtime permissions across asset (and auth)
+-- schemas on every migration run.
+
+GRANT USAGE ON SCHEMA asset TO ${db_app_user};
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA asset REVOKE ALL ON TABLES FROM ${db_app_user};
+
+-- Auth schema: read-only SELECT for assets runtime (auth-service owns writes to auth.*)
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = 'auth') THEN
+        EXECUTE format('GRANT USAGE ON SCHEMA auth TO %I', '${db_app_user}');
+        EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA auth FROM %I', '${db_app_user}');
+        EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA auth TO %I', '${db_app_user}');
+    END IF;
+END $$;
+
+-- Operational tables: full CRUD for runtime application role
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA asset TO ${db_app_user};
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA asset TO ${db_app_user};
+
+-- Optional read-only service account (kule_app_ro)
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'kule_app_ro') THEN
+        GRANT USAGE ON SCHEMA asset TO kule_app_ro;
+        GRANT SELECT ON ALL TABLES IN SCHEMA asset TO kule_app_ro;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA asset TO kule_app_ro;
+    END IF;
+END $$;

@@ -1,7 +1,7 @@
 package com.kahua.tournament.controller;
 
 import com.kahua.tournament.service.ScheduleService;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.tournament.security.TournamentTenantUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -26,7 +26,7 @@ public class ScheduleController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(scheduleService.generateSchedule(orgId, tournamentId));
     }
 
@@ -38,7 +38,7 @@ public class ScheduleController {
         @RequestBody Map<String, List<UUID>> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         scheduleService.reorderRingDivisions(orgId, ringId, body.getOrDefault("divisionRunIds", List.of()));
         return ResponseEntity.noContent().build();
     }

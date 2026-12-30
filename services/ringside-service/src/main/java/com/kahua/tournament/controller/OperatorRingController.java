@@ -7,7 +7,7 @@ import com.kahua.tournament.service.BracketService;
 import com.kahua.tournament.service.EffectiveRulesResolver;
 import com.kahua.tournament.service.ScoreMutationService;
 import com.kahua.tournament.service.TournamentSseService;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.tournament.security.TournamentTenantUtil;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import tools.jackson.databind.JsonNode;
@@ -53,7 +53,7 @@ public class OperatorRingController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Tournament tournament = tournamentRepository.findByIdAndOrgId(tournamentId, orgId).orElse(null);
         Ring ring = ringRepository.findByIdAndOrgId(ringId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Ring not found"));
@@ -117,7 +117,7 @@ public class OperatorRingController {
         @Valid @RequestBody BatchScoreEventRequest request,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         try {
             BatchScoreEventResponse response = scoreMutationService.processBatch(orgId, tournamentId, null, request);
             return ResponseEntity.ok(response);
@@ -134,7 +134,7 @@ public class OperatorRingController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         matchOrHeatRepository.findByIdAndOrgId(matchId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Match not found"));
         return ResponseEntity.ok(scoreEventRepository.findByMatchIdOrderBySeqNoAsc(matchId));
@@ -152,7 +152,7 @@ public class OperatorRingController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         ringRepository.findByIdAndOrgId(ringId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Ring not found"));
         MatchOrHeat match = matchOrHeatRepository.findByIdAndOrgId(matchId, orgId)
@@ -182,7 +182,7 @@ public class OperatorRingController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         ringRepository.findByIdAndOrgId(ringId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Ring not found"));
         CompetitorEntry entry = competitorEntryRepository.findByIdAndOrgId(competitorId, orgId)
@@ -205,7 +205,7 @@ public class OperatorRingController {
         @RequestBody Map<String, String> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         CompetitorEntry entry = competitorEntryRepository.findByIdAndOrgId(competitorId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Competitor not found"));
         entry.setStatus(body.getOrDefault("status", entry.getStatus()));
@@ -221,7 +221,7 @@ public class OperatorRingController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Ring ring = ringRepository.findByIdAndOrgId(ringId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Ring not found"));
         DivisionRun div = divisionRunRepository.findByIdAndOrgId(divisionRunId, orgId)
@@ -270,7 +270,7 @@ public class OperatorRingController {
         @RequestBody Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> declarations = body != null && body.get("declarations") instanceof List<?> list
             ? (List<Map<String, Object>>) list
@@ -292,7 +292,7 @@ public class OperatorRingController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(
             bracketService.lockAttemptDeclarations(orgId, tournamentId, divisionRunId)
         );
@@ -311,7 +311,7 @@ public class OperatorRingController {
         @RequestBody(required = false) Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         String reasonCode = body != null && body.get("reasonCode") != null ? String.valueOf(body.get("reasonCode")) : null;
         boolean isAdmin = auth != null && auth.getAuthorities().stream().anyMatch(a -> {
             String r = a.getAuthority();

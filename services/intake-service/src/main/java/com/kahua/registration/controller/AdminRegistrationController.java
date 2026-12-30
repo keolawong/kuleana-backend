@@ -10,7 +10,7 @@ import com.kahua.registration.service.QuestionCategoryService;
 import com.kahua.registration.service.RegistrationFormService;
 import com.kahua.registration.service.RegistrationRoleService;
 import com.kahua.registration.service.RegistrationSubmissionService;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.registration.security.IntakeTenantUtil;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -39,7 +39,7 @@ public class AdminRegistrationController {
     public ResponseEntity<List<RegistrationForm>> listForms(
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             Authentication auth) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = IntakeTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         if (orgId == null) {
             return ResponseEntity.ok(formService.listAllForms());
         }
@@ -460,7 +460,7 @@ public class AdminRegistrationController {
     }
 
     private UUID resolveRequiredOrgId(String orgIdHeader, Authentication auth) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = IntakeTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         if (orgId == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "X-Org-Id header is required");
         }

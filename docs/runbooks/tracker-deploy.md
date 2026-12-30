@@ -1,6 +1,6 @@
 # Runbook: Tracker Deploy, Operations & Audit Incident Response
 
-Applies to `kuleana-tracker-service` (`:8083`) and `kuleana-tracker-ui` (`:3002`) on Docker network `kuleana-backend_kuleana-net`, backed by Neon PostgreSQL (`tracker` schema).
+Applies to `kuleana-tracker-service` (`:8082`) and `kuleana-tracker-ui` (`:3001`, gateway `http://localhost:8080/tracker/`) on Docker network `kuleana-backend_kuleana-net`, backed by Neon PostgreSQL (`tracker` schema).
 
 ---
 
@@ -32,9 +32,10 @@ Never commit real secrets. Configure these in `.env` (local) or GCP Secret Manag
 - **App role:** `DB_TRACKER_APP_USER`, `DB_TRACKER_APP_PASSWORD` (note: legacy local `.env` may only have `DB_APP_USER`/`DB_APP_PASSWORD` — add per-service keys from `.env.example`)
 - **Audit sealer role:** `DB_SEALER_URL`, `DB_SEALER_USER` (`tracker_audit_sealer`), `DB_SEALER_PASSWORD`
 - **Auth & Internal Webhooks:**
-  - `JWT_SECRET` (mapped to `APP_JWTSECRET`)
-  - **`INTERNAL_TASK_API_KEY`** (mandatory — CSPRNG 32-byte hex; used by Cloud Tasks / Scheduler for `/api/internal/tasks/**`)
-- **CORS:** `CORS_ALLOWED_ORIGINS` (must include `http://localhost:3002` for local Docker UI)
+  - `AUTH_JWKS_URI` (defaults to `http://auth-service:8081/.well-known/jwks.json` in Docker Compose; RS256 public keys)
+  - **`INTERNAL_TASK_API_KEY`** (mandatory — CSPRNG 32-byte key; used by Cloud Tasks / Scheduler for `/api/internal/tasks/**`)
+- **Flyway Role Placeholder:** `docker-compose.yml` passes `SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER` from `DB_TRACKER_APP_USER` (falling back to `DB_APP_USER`).
+- **CORS:** `CORS_ALLOWED_ORIGINS` (must include `http://localhost:8080` and `http://localhost:3001` for local Docker UI)
 
 ### Prod Fail-Fast Checks
 When `SPRING_PROFILES_ACTIVE=prod`:
@@ -63,21 +64,21 @@ docker compose up -d --build --no-deps tracker-service kule-tracker
 
 ---
 
-## 4. Verify Flyway `v26`, Health & Edge Security
+## 4. Verify Flyway `v28`, Health & Edge Security
 
-```powershell
-# 1. Confirm Flyway migrated tracker schema to v26
-docker logs kuleana-tracker-service --tail 80 | Select-String "Flyway|DbMigrate|version|ensure_monthly_partitions"
-# Expected: Successfully applied ... now at version v26
+> **Pre-existing DB note:** Legacy migrations `V15`–`V20` and `V28` were updated with idempotent `DO $$` / `to_regclass(...)` / `pg_roles` guards so fresh DBs work cleanly when `auth-service` V6+ runs first. On older DBs where `V15`–`V20` or `V28` already ran, execute `flyway repair` once due to checksum changes.
+
+```bash
+# 1. Confirm Flyway migrated tracker schema to v28
+docker logs kuleana-tracker-service --tail 80 | grep -iE "Flyway|DbMigrate|version|ensure_monthly_partitions"
 
 # 2. Backend health
-Invoke-RestMethod -Uri "http://localhost:8083/actuator/health" -TimeoutSec 5
-# Expected: {"groups":["liveness","readiness"],"status":"UP"}
+curl -sf http://localhost:8082/actuator/health
 
-# 3. Frontend UI (HTTP 200) and Nginx internal-route block (HTTP 403)
-Invoke-WebRequest -Uri "http://localhost:3002" -UseBasicParsing -TimeoutSec 5 | Select-Object StatusCode
-try { Invoke-WebRequest -Uri "http://localhost:3002/api/internal/tasks/sweep-landing-zone" -Method POST -UseBasicParsing -TimeoutSec 5 }
-catch { [int]$_.Exception.Response.StatusCode } # Expected: 403
+# 3. Gateway UI (HTTP 200), direct UI (HTTP 200), and Nginx internal-route block (HTTP 403)
+curl -s -o /dev/null -w "gateway /tracker/ -> %{http_code}\n" http://localhost:8080/tracker/
+curl -s -o /dev/null -w "direct :3001/     -> %{http_code}\n" http://localhost:3001/
+curl -s -o /dev/null -w "internal block    -> %{http_code}\n" -X POST http://localhost:8080/api/internal/tasks/sweep-landing-zone
 ```
 
 ---

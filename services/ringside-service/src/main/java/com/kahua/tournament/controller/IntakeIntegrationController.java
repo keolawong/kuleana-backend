@@ -3,7 +3,7 @@ package com.kahua.tournament.controller;
 import com.kahua.tournament.entity.PendingRosterChange;
 import com.kahua.tournament.entity.TournamentModule;
 import com.kahua.tournament.service.IntakeIntegrationService;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kahua.tournament.security.TournamentTenantUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -28,7 +28,7 @@ public class IntakeIntegrationController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(intakeIntegrationService.syncIntakeEvents(orgId, tournamentId));
     }
 
@@ -38,7 +38,7 @@ public class IntakeIntegrationController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(intakeIntegrationService.syncIntakeRegistrations(orgId, tournamentId));
     }
 
@@ -48,7 +48,7 @@ public class IntakeIntegrationController {
         @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         return ResponseEntity.ok(intakeIntegrationService.getUnmatchedCompetitors(orgId, tournamentId));
     }
 
@@ -59,7 +59,7 @@ public class IntakeIntegrationController {
         @RequestBody(required = false) Map<String, Object> body,
         Authentication auth
     ) {
-        UUID orgId = TenantSecurityUtil.resolveEffectiveOrgId(orgIdHeader, auth);
+        UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         UUID actorId = resolveActorId(auth);
         UUID targetRunId = body != null && body.get("targetDivisionRunId") != null
             ? UUID.fromString(String.valueOf(body.get("targetDivisionRunId"))) : null;

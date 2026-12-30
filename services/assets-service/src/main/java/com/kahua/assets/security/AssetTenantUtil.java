@@ -6,7 +6,8 @@ import com.kahua.assets.entity.Operation;
 import com.kahua.assets.entity.Person;
 import com.kahua.assets.entity.Shift;
 import com.kahua.assets.entity.TicketBook;
-import com.kuleanasystems.security.TenantSecurityUtil;
+import com.kuleanasystems.security.context.OrgContext;
+import com.kuleanasystems.security.context.OrgContextHolder;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -30,18 +31,50 @@ public final class AssetTenantUtil {
     }
 
     public static UUID resolveEffectiveOrgId(String orgIdHeader, UUID orgIdParam) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        OrgContext ctx = OrgContextHolder.get();
+        if (ctx == null) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Authentication required");
+        }
         String targetOrgStr = (orgIdParam != null) ? orgIdParam.toString() : orgIdHeader;
-        return TenantSecurityUtil.resolveEffectiveOrgId(targetOrgStr, auth);
+        if (targetOrgStr != null && !targetOrgStr.isBlank() && !"all".equalsIgnoreCase(targetOrgStr.trim())) {
+            UUID requestedOrgId;
+            try {
+                requestedOrgId = UUID.fromString(targetOrgStr.trim());
+            } catch (IllegalArgumentException ex) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid organization ID format: " + targetOrgStr);
+            }
+            if (!isMemberOf(ctx, requestedOrgId)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied to organization: " + requestedOrgId);
+            }
+            return requestedOrgId;
+        }
+        return ctx.activeOrgId();
     }
 
     public static UUID resolveEffectiveOrgId(String orgIdHeader) {
         return resolveEffectiveOrgId(orgIdHeader, null);
     }
 
+    public static boolean isMemberOf(OrgContext ctx, UUID orgId) {
+        if (ctx == null) {
+            return false;
+        }
+        if (ctx.superAdmin()) {
+            return true;
+        }
+        return orgId != null && orgId.equals(ctx.activeOrgId());
+    }
+
+    public static boolean isMemberOf(UUID orgId) {
+        return isMemberOf(OrgContextHolder.get(), orgId);
+    }
+
     public static void requireOrgAccess(UUID orgId) {
-        Authentication auth = requireAuthentication();
-        if (orgId != null && !TenantSecurityUtil.isMemberOf(auth, orgId)) {
+        OrgContext ctx = OrgContextHolder.get();
+        if (ctx == null) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Authentication required");
+        }
+        if (orgId != null && !isMemberOf(ctx, orgId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied to organization: " + orgId);
         }
     }
