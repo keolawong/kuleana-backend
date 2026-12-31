@@ -107,7 +107,7 @@ class AuthServiceV2Test {
         assertThat(resp.getHeader(HttpHeaders.SET_COOKIE)).contains("kule_refresh=").contains("HttpOnly");
         verify(auditLogService).record(eq(userId), eq("alice"), eq("LOGIN"), isNull(), eq(orgId),
                 eq("USER"), eq(userId), eq(false), isNull(), isNull(), isNull(), any());
-        verifyNoInteractions(trackerEmitter);
+        verify(trackerEmitter).emitLoginSucceeded(orgId, userId);
     }
 
     @Test
@@ -266,6 +266,19 @@ class AuthServiceV2Test {
         assertThat(user.getFailedLoginAttempts()).isEqualTo(5);
         assertThat(user.getAccountLockedUntil()).isNotNull().isAfter(OffsetDateTime.now(ZoneOffset.UTC));
         verify(trackerEmitter).emitAccountLocked(isNull(), eq(user.getId()), eq(5), eq(1));
+        verify(trackerEmitter).emitLoginFailed(isNull(), eq(user.getId()), eq("INVALID_CREDENTIALS"));
+    }
+
+    @Test
+    void loginEmitsFailureWithNullUserIdWhenUserNotFound() {
+        when(userRepo.findByUsernameIgnoreCase("ghost")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> authService.login(
+                new AuthDtos.LoginRequest("ghost", "Wrong!", null),
+                new MockHttpServletRequest(), new MockHttpServletResponse()))
+                .isInstanceOf(org.springframework.security.authentication.BadCredentialsException.class);
+
+        verify(trackerEmitter).emitLoginFailed(isNull(), isNull(), eq("INVALID_CREDENTIALS"));
     }
 
     private static String sha256(String value) {

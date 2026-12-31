@@ -94,6 +94,56 @@ class AuthTrackerEmitterTest {
     }
 
     @Test
+    void emitLoginSucceededProducesAuditOnlyZeroPiiEvent() throws Exception {
+        UUID orgId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+
+        emitter.emitLoginSucceeded(orgId, userId);
+
+        ArgumentCaptor<AuditOnlyEvent> captor = ArgumentCaptor.forClass(AuditOnlyEvent.class);
+        verify(mockClient).emitAuditEvent(eq(orgId), captor.capture());
+
+        AuditOnlyEvent event = captor.getValue();
+        assertThat(event.action()).isEqualTo("USER_LOGIN_SUCCEEDED");
+        assertThat(event.entityType()).isEqualTo("SECURITY_SESSION");
+        assertThat(event.entityId()).isEqualTo(userId.toString());
+        assertThat(event.outcome()).isEqualTo("SUCCESS");
+        assertThat(event.idempotencyKey()).startsWith("auth:audit:SECURITY_SESSION:" + userId + ":USER_LOGIN_SUCCEEDED:");
+
+        String json = objectMapper.writeValueAsString(event).toLowerCase();
+        assertThat(json)
+                .doesNotContain("username")
+                .doesNotContain("email")
+                .doesNotContain("password")
+                .doesNotContain("remoteaddr")
+                .doesNotContain("ipaddress");
+    }
+
+    @Test
+    void emitLoginFailedUsesUnknownEntityIdWhenUserMissingAndZeroPii() throws Exception {
+        emitter.emitLoginFailed(null, null, "INVALID_CREDENTIALS");
+
+        ArgumentCaptor<AuditOnlyEvent> captor = ArgumentCaptor.forClass(AuditOnlyEvent.class);
+        verify(mockClient).emitAuditEvent(eq(null), captor.capture());
+
+        AuditOnlyEvent event = captor.getValue();
+        assertThat(event.action()).isEqualTo("USER_LOGIN_FAILED");
+        assertThat(event.entityType()).isEqualTo("SECURITY_SESSION");
+        assertThat(event.entityId()).isEqualTo("UNKNOWN");
+        assertThat(event.outcome()).isEqualTo("FAILURE");
+        assertThat(event.reasonCode()).isEqualTo("INVALID_CREDENTIALS");
+        assertThat(event.idempotencyKey()).startsWith("auth:audit:SECURITY_SESSION:UNKNOWN:USER_LOGIN_FAILED:");
+
+        String json = objectMapper.writeValueAsString(event).toLowerCase();
+        assertThat(json)
+                .doesNotContain("username")
+                .doesNotContain("email")
+                .doesNotContain("password")
+                .doesNotContain("remoteaddr")
+                .doesNotContain("ipaddress");
+    }
+
+    @Test
     void emitTokenReuseRevocationUsesBreachOutcomeAndZeroPii() throws Exception {
         UUID orgId = UUID.randomUUID();
         UUID userId = UUID.randomUUID();

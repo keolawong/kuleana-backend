@@ -293,6 +293,23 @@ public class AuthTrackerEmitter {
                 "Refresh token reuse detected; token family revoked");
     }
 
+    public void emitLoginSucceeded(UUID orgId, UUID userId) {
+        String entityId = userId != null ? userId.toString() : "UNKNOWN";
+        Map<String, Object> after = Map.of("authenticated", true);
+        emitAudit(orgId, userId, userId != null ? "USER" : "SYSTEM", "USER_LOGIN_SUCCEEDED", "SECURITY_SESSION",
+                entityId, "SUCCESS", "USER_LOGIN_SUCCEEDED", null, null, after,
+                "User signed in");
+    }
+
+    public void emitLoginFailed(UUID orgId, UUID userId, String reasonCode) {
+        String entityId = userId != null ? userId.toString() : "UNKNOWN";
+        String safeReason = (reasonCode != null && !reasonCode.isBlank()) ? reasonCode : "INVALID_CREDENTIALS";
+        Map<String, Object> after = Map.of("authenticated", false);
+        emitAudit(orgId, userId, userId != null ? "USER" : "SYSTEM", "USER_LOGIN_FAILED", "SECURITY_SESSION",
+                entityId, "FAILURE", safeReason, null, null, after,
+                "User sign-in failed");
+    }
+
     private void emitAudit(
             UUID orgId,
             UUID actorId,

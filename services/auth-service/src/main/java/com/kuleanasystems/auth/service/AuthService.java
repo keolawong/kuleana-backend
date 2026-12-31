@@ -197,14 +197,17 @@ public class AuthService {
         if (user == null) {
             // S8: Run dummy BCrypt verification so unknown usernames match timing of wrong passwords
             passwordEncoder.matches(request.password(), DUMMY_BCRYPT_HASH);
+            trackerEmitter.emitLoginFailed(null, null, "INVALID_CREDENTIALS");
             throw new BadCredentialsException("Invalid username or password.");
         }
 
         if (!"ACTIVE".equalsIgnoreCase(user.getStatus())) {
             passwordEncoder.matches(request.password(), DUMMY_BCRYPT_HASH);
+            trackerEmitter.emitLoginFailed(null, user.getId(), "ACCOUNT_INACTIVE");
             throw new BadCredentialsException("Invalid username or password.");
         }
         if (user.getAccountLockedUntil() != null && user.getAccountLockedUntil().isAfter(OffsetDateTime.now())) {
+            trackerEmitter.emitLoginFailed(null, user.getId(), "ACCOUNT_LOCKED");
             throw new ResponseStatusException(HttpStatus.LOCKED, "Account is temporarily locked. Try again later.");
         }
         if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
@@ -222,6 +225,7 @@ public class AuthService {
             if (newlyLocked) {
                 trackerEmitter.emitAccountLocked(null, user.getId(), attempts, lockoutRound);
             }
+            trackerEmitter.emitLoginFailed(null, user.getId(), "INVALID_CREDENTIALS");
             throw new BadCredentialsException("Invalid username or password.");
         }
 
@@ -249,6 +253,7 @@ public class AuthService {
         }
 
         if (activeOrgId == null && !superAdmin) {
+            trackerEmitter.emitLoginFailed(null, user.getId(), "NO_ACTIVE_ORG");
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "User is not assigned to any active organization.");
         }
 
@@ -263,6 +268,7 @@ public class AuthService {
                 null, activeOrgId, "USER", user.getId(),
                 superAdmin, null, null, null, httpReq
         );
+        trackerEmitter.emitLoginSucceeded(activeOrgId, user.getId());
 
         return session;
     }
