@@ -43,6 +43,7 @@ public class IntakeIntegrationService {
     private final DivisionAssignmentService divisionAssignmentService;
     private final DivisionAssignmentRepository divisionAssignmentRepository;
     private final BracketService bracketService;
+    private final TrackerEventClient trackerEventClient;
     private final RestClient.Builder restClientBuilder;
     private final ObjectMapper objectMapper;
 
@@ -188,6 +189,13 @@ public class IntakeIntegrationService {
                         bracketService.autoReseedForLiveRegistration(
                             req.orgId(), newRun.getId(), req.submissionId(),
                             "Auto-slotted " + person.getFirstName() + " " + person.getLastName());
+                        trackerEventClient.emitDivisionHop(
+                            req.orgId(), div.getId(), "ROSTER_SYNCED", "ADVANCE", newRun.getStatus(),
+                            null, "SYSTEM", List.of("SYSTEM"),
+                            "INTAKE_SYNC", "Division roster synced from intake-service",
+                            "sync:" + req.submissionId() + ":" + newRun.getId(),
+                            null, Map.of("divisionId", div.getId().toString(), "divisionRunId", newRun.getId().toString(), "submissionId", req.submissionId().toString())
+                        );
                         autoSlottedCount++;
                     } else {
                         for (DivisionRun run : runs) {
@@ -196,6 +204,13 @@ public class IntakeIntegrationService {
                                 bracketService.autoReseedForLiveRegistration(
                                     req.orgId(), run.getId(), req.submissionId(),
                                     "Auto-slotted " + person.getFirstName() + " " + person.getLastName());
+                                trackerEventClient.emitDivisionHop(
+                                    req.orgId(), div.getId(), "ROSTER_SYNCED", "ADVANCE", run.getStatus(),
+                                    null, "SYSTEM", List.of("SYSTEM"),
+                                    "INTAKE_SYNC", "Division roster synced from intake-service",
+                                    "sync:" + req.submissionId() + ":" + run.getId(),
+                                    null, Map.of("divisionId", div.getId().toString(), "divisionRunId", run.getId().toString(), "submissionId", req.submissionId().toString())
+                                );
                                 autoSlottedCount++;
                             } else {
                                 pendingRosterChangeRepository.save(PendingRosterChange.builder()
@@ -441,7 +456,20 @@ public class IntakeIntegrationService {
         change.setResolutionNotes(notes);
         change.setResolvedAtUtc(Instant.now());
         change.setResolvedBy(actorUserId);
-        return pendingRosterChangeRepository.save(change);
+        PendingRosterChange saved = pendingRosterChangeRepository.save(change);
+        UUID divExtId = targetDivisionId != null ? targetDivisionId
+            : (targetDivisionRunId != null ? targetDivisionRunId : saved.getDivisionRunId());
+        if (divExtId == null) {
+            divExtId = saved.getTournamentId();
+        }
+        trackerEventClient.emitDivisionHop(
+            orgId, divExtId, "ROSTER_CHANGE_RESOLVED", "ADVANCE", saved.getStatus(),
+            actorUserId != null ? actorUserId.toString() : null, "USER", List.of("ADMIN"),
+            saved.getStatus(), "Pending roster change resolved",
+            "resolve:" + saved.getId() + ":" + saved.getStatus(),
+            null, Map.of("changeId", saved.getId().toString(), "changeType", saved.getChangeType(), "status", saved.getStatus())
+        );
+        return saved;
     }
 
     private List<Tournament> resolveTargetTournaments(IntakeSyncRequest req) {

@@ -29,6 +29,7 @@ public class ScoreMutationService {
     private final EventConfigRepository eventConfigRepository;
     private final EffectiveRulesResolver effectiveRulesResolver;
     private final TournamentSseService sseService;
+    private final TrackerEventClient trackerEventClient;
     private final ApplicationEventPublisher eventPublisher;
     private final ObjectMapper objectMapper;
 
@@ -133,6 +134,11 @@ public class ScoreMutationService {
                 .build());
 
             Long newStateVersion = null;
+            boolean emitStarted = false;
+            boolean emitCompleted = false;
+            boolean emitResultOverridden = false;
+            String completedWinReason = null;
+            UUID completedWinnerId = null;
             if (match != null) {
                 EventRules rules = resolveRulesForDivisionRun(match.getDivisionRunId(), orgId);
                 List<ScoreEvent> matchLedger = scoreEventRepository.findByMatchIdOrderBySeqNoAsc(match.getId());
@@ -165,9 +171,24 @@ public class ScoreMutationService {
                             || "DQ_APPLIED".equalsIgnoreCase(cmd.eventType())
                             || "MEDICAL_FORFEIT".equalsIgnoreCase(cmd.eventType()));
 
+                    boolean nowLive = "LIVE".equalsIgnoreCase(reduced.matchStatus()) || "IN_PROGRESS".equalsIgnoreCase(reduced.matchStatus());
+                    boolean wasLive = "LIVE".equalsIgnoreCase(previousStatus) || "IN_PROGRESS".equalsIgnoreCase(previousStatus);
+                    if (nowLive && !wasLive) {
+                        emitStarted = true;
+                    }
+                    if (newlyCompleted) {
+                        completedWinReason = reduced.winReason();
+                        if ("COMPLETED".equals(previousStatus)) {
+                            emitResultOverridden = true;
+                        } else {
+                            emitCompleted = true;
+                        }
+                    }
+
                     if (newlyCompleted && reduced.winnerSide() != null) {
                         UUID winnerPersonId = resolveSidePersonId(match, reduced.participantsJson(), reduced.winnerSide());
                         match.setWinnerPersonId(winnerPersonId);
+                        completedWinnerId = winnerPersonId;
 
                         if (match.getNextMatchId() != null) {
                             advanceCompetitorToMatch(
@@ -197,6 +218,11 @@ public class ScoreMutationService {
                 match.setUpdatedAtUtc(Instant.now());
                 MatchOrHeat savedMatch = matchOrHeatRepository.saveAndFlush(match);
                 newStateVersion = savedMatch.getStateVersion();
+
+                // Emit ONLY match lifecycle milestones — never per-click score/penalty/timeout/undo ticks.
+                if (emitStarted || emitCompleted || emitResultOverridden) {
+                    emitMatchMilestone(orgId, actorUserId, saved, savedMatch, emitStarted, emitCompleted, emitResultOverridden, completedWinnerId, completedWinReason);
+                }
             }
 
             sseService.broadcast(saved);
@@ -224,6 +250,66 @@ public class ScoreMutationService {
                     m.getParticipantsJson(),
                     m.getClockStateJson()
                 ));
+            }
+        }
+    }
+
+    private void emitMatchMilestone(
+        UUID orgId,
+        UUID actorUserId,
+        ScoreEvent triggerEvent,
+        MatchOrHeat match,
+        boolean started,
+        boolean completed,
+        boolean resultOverridden,
+        UUID winnerPersonId,
+        String winReason
+    ) {
+        DivisionRun divRun = divisionRunRepository.findByIdAndOrgId(match.getDivisionRunId(), orgId).orElse(null);
+        UUID divId = divRun != null && divRun.getDivisionId() != null ? divRun.getDivisionId() : match.getDivisionRunId();
+        boolean isBracket = divRun == null || TrackerEventClient.isBracketRun(divRun.getBracketType());
+        String actorId = actorUserId != null ? actorUserId.toString() : null;
+        String actorType = actorUserId != null ? "USER" : "SERVICE";
+        List<String> roles = actorUserId != null ? List.of("OPERATOR") : List.of("SERVICE");
+
+        if (started) {
+            trackerEventClient.emitMatchHop(
+                orgId, divId, match.getDivisionRunId(), isBracket, match.getId(),
+                "STARTED", "ADVANCE", match.getStatus(),
+                actorId, actorType, roles,
+                "MATCH_STARTED", "Match started on ring",
+                "start:" + triggerEvent.getId(),
+                null, java.util.Map.of("matchId", match.getId().toString(), "status", match.getStatus(), "roundNumber", match.getRoundNumber())
+            );
+        }
+        if (completed || resultOverridden) {
+            java.util.Map<String, Object> rollup = new java.util.LinkedHashMap<>();
+            rollup.put("matchId", match.getId().toString());
+            rollup.put("status", match.getStatus());
+            rollup.put("roundNumber", match.getRoundNumber());
+            if (winnerPersonId != null) rollup.put("winnerPersonId", winnerPersonId.toString());
+            if (winReason != null && !winReason.isBlank()) rollup.put("winReason", winReason);
+            if (match.getNextMatchId() != null) rollup.put("nextMatchId", match.getNextMatchId().toString());
+            if (resultOverridden) {
+                trackerEventClient.emitMatchHop(
+                    orgId, divId, match.getDivisionRunId(), isBracket, match.getId(),
+                    "RESULT_OVERRIDDEN", "ADVANCE", match.getStatus(),
+                    actorId, actorType, roles,
+                    triggerEvent.getReasonCode() != null ? triggerEvent.getReasonCode() : "RESULT_OVERRIDE",
+                    "Official match result overridden",
+                    "override:" + triggerEvent.getId(),
+                    null, rollup
+                );
+            } else {
+                trackerEventClient.emitMatchHop(
+                    orgId, divId, match.getDivisionRunId(), isBracket, match.getId(),
+                    "COMPLETED", "COMPLETE", match.getStatus(),
+                    actorId, actorType, roles,
+                    winReason != null && !winReason.isBlank() ? winReason : "MATCH_COMPLETED",
+                    "Official match outcome recorded",
+                    "complete:" + triggerEvent.getId(),
+                    null, rollup
+                );
             }
         }
     }

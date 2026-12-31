@@ -20,6 +20,7 @@ public class BracketResultService {
     private final BracketResultRepository bracketResultRepository;
     private final DivisionRunRepository divisionRunRepository;
     private final CompetitorEntryRepository competitorEntryRepository;
+    private final TrackerEventClient trackerEventClient;
 
     @Transactional
     public BracketResult recordResult(UUID orgId, UUID divisionRunId, UUID personId, int placement) {
@@ -111,7 +112,23 @@ public class BracketResultService {
         }
         bracket.setStatus("COMPLETED");
         bracket.setUpdatedAtUtc(Instant.now());
-        return divisionRunRepository.save(bracket);
+        DivisionRun saved = divisionRunRepository.save(bracket);
+        UUID divId = saved.getDivisionId() != null ? saved.getDivisionId() : saved.getId();
+        trackerEventClient.emitBracketHop(
+            orgId, divId, saved.getId(), "COMPLETED", "COMPLETE", "COMPLETED",
+            null, "SYSTEM", List.of("SYSTEM"),
+            "BRACKET_FINALIZED", "Bracket finalized",
+            "finalize:" + saved.getId(),
+            null, Map.of("bracketId", saved.getId().toString(), "placementCount", results.size(), "status", "COMPLETED")
+        );
+        trackerEventClient.emitDivisionHop(
+            orgId, divId, "COMPLETED", "COMPLETE", "COMPLETED",
+            null, "SYSTEM", List.of("SYSTEM"),
+            "DIVISION_FINALIZED", "Division results finalized",
+            "finalize:" + saved.getId(),
+            null, Map.of("divisionId", divId.toString(), "divisionRunId", saved.getId().toString(), "status", "COMPLETED")
+        );
+        return saved;
     }
 
     @Transactional
@@ -134,7 +151,23 @@ public class BracketResultService {
                 recordResult(orgId, bracket.getId(), uniquePersons.get(0), 1);
                 bracket.setStatus("COMPLETED");
                 bracket.setUpdatedAtUtc(Instant.now());
-                finalized.add(divisionRunRepository.save(bracket));
+                DivisionRun saved = divisionRunRepository.save(bracket);
+                finalized.add(saved);
+                UUID divId = saved.getDivisionId() != null ? saved.getDivisionId() : saved.getId();
+                trackerEventClient.emitBracketHop(
+                    orgId, divId, saved.getId(), "COMPLETED", "COMPLETE", "COMPLETED",
+                    null, "SYSTEM", List.of("SYSTEM"),
+                    "AUTO_FINALIZED_UNCONTESTED", "Uncontested bracket finalized",
+                    "auto-finalize:" + saved.getId(),
+                    null, Map.of("bracketId", saved.getId().toString(), "status", "COMPLETED")
+                );
+                trackerEventClient.emitDivisionHop(
+                    orgId, divId, "COMPLETED", "COMPLETE", "COMPLETED",
+                    null, "SYSTEM", List.of("SYSTEM"),
+                    "AUTO_FINALIZED_UNCONTESTED", "Uncontested division finalized",
+                    "auto-finalize:" + saved.getId(),
+                    null, Map.of("divisionId", divId.toString(), "divisionRunId", saved.getId().toString(), "status", "COMPLETED")
+                );
             }
         }
         return finalized;

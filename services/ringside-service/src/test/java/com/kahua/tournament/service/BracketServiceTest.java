@@ -24,6 +24,7 @@ class BracketServiceTest {
     @Mock private BracketResultRepository bracketResultRepository;
     @Mock private DivisionRunRepository divisionRunRepository;
     @Mock private CompetitorEntryRepository competitorEntryRepository;
+    @Mock private TrackerEventClient trackerEventClient;
 
     @InjectMocks
     private BracketResultService bracketResultService;

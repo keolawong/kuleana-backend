@@ -71,3 +71,7 @@ tournament:
   cloud-upstream-url: ${CLOUD_UPSTREAM_URL:}
   hub-sync-interval-ms: ${HUB_SYNC_INTERVAL_MS:2000}
   registration-base-url: ${REGISTRATION_BASE_URL:http://localhost:8084}
+
+tracker:
+  base-url: ${TRACKER_BASE_URL:http://tracker-service:8082}
+  enabled: ${TRACKER_EMITTER_ENABLED:true}
