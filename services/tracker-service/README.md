@@ -18,9 +18,11 @@ UI partner: standalone **`apps/kule-tracker`** (`http://localhost:3001`, gateway
   - **Detective:** ShedLock-coordinated jobs (`DetectiveControlsScheduler`) scan SLA breaches, stalled hops, and orphaned children under cancelled parents, plus nightly hash-chain verification, opening `control_finding` records.
   - **Four-Eyes / SoD:** `approval_request` binds a SHA-256 `payload_hash` (preventing swap-after-approval). `approval_decision` enforces `approver ≠ requested_by` AND `approver ∉ prior process actors` at both service and DB trigger levels.
   - **Overrides:** Require `reason_code` (`CUSTOMER_ESCALATION | SYSTEM_ERROR | REGULATORY | DATA_CORRECTION | EMERGENCY`), justification (`>=10` chars), and `ticket_ref`, always routed through four-eyes approval (`emergencyBreakGlass` sets a 24h window).
-- **High-Volume Ingestion & CQRS (`V25`):**
-  - `POST /api/v2/ingest/events` & `/bulk` (max 500/req) batch-insert via `JdbcTemplate.batchUpdate` into `tracking_landing_zone` (`org_id`, `batch_id`, `idempotency_key`).
-  - Dispatches **1 Cloud Task per batch** to `/api/internal/tasks/process-batch/{batchId}` using `FOR UPDATE SKIP LOCKED` with per-event error isolation (max 5 retries → `DEAD_LETTER`).
+- **High-Volume Ingestion & CQRS (`V25`, `V29`–`V30`):**
+  - `POST /api/v2/ingest/events` & `/bulk` (max 500/req), `POST /api/v2/ingest/audit`, and internal service-to-service routes (`POST /api/internal/ingest/events`, `/events/bulk`, `/audit`) route through `BatchIngestService`.
+  - **Upsert-by-`externalId` & parent linking:** `BatchIngestService` resolves existing processes by `(orgId, processDefCode, externalId)` to append hops/transitions without duplicating root instances, and supports parent linking via `parentProcessDefCode` + `parentExternalId` (or explicit `parentProcessId`).
+  - **Write-time PII hardening (`PiiRedactor`):** `SENSITIVE_KEYS` blocks credentials, financial/contact PII, plus `firstname`/`first_name`, `lastname`/`last_name`, `fullname`/`full_name`, `name`, `guardian`, `minor`, `signature`, `esign`, `emergencycontact`/`emergency_contact`, and `notes`. `redactIp()` hashes IPs via HMAC-SHA256 using `AUDIT_IP_HMAC_KEY`.
+  - **Global `PUBLISHED` lifecycle seeds (`V29`–`V30`):** 11 canonical definitions (`org_id IS NULL`, `status = 'PUBLISHED'`) across all services, including root-to-child trees for `OPERATION_LIFECYCLE` (`ASSET_LIFECYCLE` → `ASSET_ACTION`, `CREDIT_REPORT_LIFECYCLE`) and `TOURNAMENT_LIFECYCLE` (`DIVISION_LIFECYCLE` → `BRACKET_LIFECYCLE` → `MATCH_LIFECYCLE`).
   - Pre-aggregated `dashboard_kpi_snapshot` and `dashboard_metrics_hourly` back `GET /api/v2/metrics/summary` without `COUNT(*)` scans.
   - All v2 list endpoints use Base64URL **keyset cursor pagination** (`KeysetCursor`, `(timestamp, id)` — zero `OFFSET` queries).
 
@@ -50,7 +52,7 @@ Every `/api/v2/**` endpoint requires a canonical permission check (`TrackerAcces
 ## API Reference
 
 ### v2 Endpoints (`/api/v2/**`)
-- **Ingestion:** `POST /api/v2/ingest/events`, `POST /api/v2/ingest/events/bulk` (`202 Accepted` + `batchId`).
+- **Ingestion:** `POST /api/v2/ingest/events`, `POST /api/v2/ingest/events/bulk` (max 500/req), `POST /api/v2/ingest/audit` (`202 Accepted`; supports upsert-by-`externalId` and parent linking via `parentProcessDefCode` + `parentExternalId`).
 - **Processes & Hierarchy:**
   - `GET /api/v2/processes` (cursor-paged; filters: `status`, `controlState`, `owner`, `hop`, `rootOnly`, `q`, `from`, `to`)
   - `GET /api/v2/processes/{id}`
@@ -72,17 +74,22 @@ Every `/api/v2/**` endpoint requires a canonical permission check (`TrackerAcces
   - `GET /api/v2/metrics/summary` (KPI snapshot + 24h hourly throughput)
   - `GET /api/v2/events/stream` (SSE with `Last-Event-ID` resume and 25s heartbeats)
 
-### Internal Webhooks (`/api/internal/tasks/**`, `X-Internal-Service-Key` / `X-Internal-Task-Key` / `X-Internal-Api-Key` required)
-- `POST /api/internal/tasks/process-batch/{batchId}` (batch `SKIP LOCKED` worker)
-- `POST /api/internal/tasks/process-landing-zone/{id}` (legacy single-record worker)
-- `POST /api/internal/tasks/sweep-landing-zone` (stale record sweeper)
+### Internal Webhooks (`/api/internal/**`, `X-Internal-Service-Key` / `X-Internal-Task-Key` / `X-Internal-Api-Key` required)
+- **Service-to-service ingestion** (`ROLE_SERVICE` + required `X-Org-Id` header):
+  - `POST /api/internal/ingest/events` (single lifecycle event)
+  - `POST /api/internal/ingest/events/bulk` (max 500 events/req)
+  - `POST /api/internal/ingest/audit` (audit-only record written to `audit_event`)
+- **Task webhooks:**
+  - `POST /api/internal/tasks/process-batch/{batchId}` (batch `SKIP LOCKED` worker)
+  - `POST /api/internal/tasks/process-landing-zone/{id}` (legacy single-record worker)
+  - `POST /api/internal/tasks/sweep-landing-zone` (stale record sweeper)
 
 ### Legacy v1 Compatibility Shim
 - `/api/tracking/status`, `/api/tracking/status/bulk`, and `/api/tracking/landing-zone/**` remain intact for `assets-service` backward compatibility.
 
 ---
 
-## Flyway Migrations (`V1`–`V28`, `src/main/resources/db/migration/`)
+## Flyway Migrations (`V1`–`V30`, `src/main/resources/db/migration/`)
 
 | Migration | Purpose |
 | :--- | :--- |
@@ -93,6 +100,8 @@ Every `/api/v2/**` endpoint requires a canonical permission check (`TrackerAcces
 | `V26__Backfill_Legacy_Flows_To_Process_Model.sql` | Idempotent CTE-based backfill from legacy `flow*` tables (zero hardcoded UUIDs) |
 | `V27__Allow_Global_Process_And_Control_Definitions.sql` | Allows global (null `org_id`) process and control definitions |
 | `V28__reconcile_orgs_and_drop_legacy_tables.sql` | Reconciles org references and drops legacy tables |
+| `V29__seed_global_process_definitions_and_align_audit_entity_id.sql` | Idempotently aligns `audit_event.entity_id` to `VARCHAR(160)` and seeds 9 global `PUBLISHED` lifecycles (`USER_LIFECYCLE`, `REGISTRATION_LIFECYCLE`, `ASSET_LIFECYCLE`, `ASSET_ACTION`, `CREDIT_REPORT_LIFECYCLE`, `DEVICE_LIFECYCLE`, `DIVISION_LIFECYCLE`, `BRACKET_LIFECYCLE`, `MATCH_LIFECYCLE`) |
+| `V30__seed_operation_and_tournament_lifecycles.sql` | Seeds global `PUBLISHED` root definitions `OPERATION_LIFECYCLE` and `TOURNAMENT_LIFECYCLE` (with step definitions and linear `SEQUENCE` edges) completing all 11 canonical lifecycles |
 | `R__grant_role_permissions.sql` | Repeatable least-privilege grants for runtime role (shared-role guard skips `auth` revokes for `kule_app_rw`/`kule_auth_rw`) and `tracker_audit_sealer` |
 
 > **Pre-existing DB note:** Legacy migrations `V15`–`V20` and `V28` include idempotent guards for fresh DBs; run `flyway repair` once on older DBs where they already executed.

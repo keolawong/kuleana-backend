@@ -1,7 +1,7 @@
 # Change Tracker
 
 **Branch:** `feat/unified-org-access-control` (`kuleana-backend` + `kuleana-frontend`)  
-**Updated:** 2026-12-30
+**Updated:** 2026-12-31
 
 ---
 
@@ -32,6 +32,15 @@
   - Added `basename` to `BrowserRouter` in `apps/intake/src/main.jsx` and `apps/ringside/src/main.jsx`.
   - Added `tesseract.js: false` under `allowBuilds` in `pnpm-workspace.yaml`.
   - Updated `README.md`.
+- **Tracker Event Policy (`v1.0.0`) Rollout**
+  - **Backend (`kuleana-backend`, `5d5f188`–`894dd50`):**
+    - **`tracker-service` (`5d5f188`, `3c66e4f`):** Added `InternalIngestController` (`/api/internal/ingest/events`, `/events/bulk`, `/audit`) and `POST /api/v2/ingest/audit`, upsert-by-`externalId` + parent linking (`parentProcessDefCode` + `parentExternalId`) in `BatchIngestService`, `PiiRedactor` expansion + HMAC-SHA256 `AUDIT_IP_HMAC_KEY`, and Flyway `V29` (idempotent `audit_event.entity_id` `VARCHAR(160)` alignment + 9 global `PUBLISHED` seeds) & `V30` (`OPERATION_LIFECYCLE` and `TOURNAMENT_LIFECYCLE` root seeds).
+    - **Infra (`ee8162e`):** Wired `TRACKER_BASE_URL` across all 4 emitting services and `AUDIT_IP_HMAC_KEY` for `tracker-service` in `docker-compose.yml` and `.env.example`.
+    - **`auth-service` (`5305c24`):** Emits zero-PII `USER_LIFECYCLE` hops and security/access audit-only events via `AuthTrackerEmitter`.
+    - **`intake-service` (`500a340`):** Emits `REGISTRATION_LIFECYCLE` (with `esignSha256` on submit and post-submit edits) and form/pricing audit-only events; retired local `registration_tracking_events` writes.
+    - **`assets-service` (`84982bb`, `fd4a30d`):** Emits `OPERATION_LIFECYCLE` root hops, `ASSET_LIFECYCLE`/`ASSET_ACTION` (bulk-aware), `CREDIT_REPORT_LIFECYCLE`, `DEVICE_LIFECYCLE`, and ops/batch audit rollups; retired local fallback timeline synthesis in `AssetHistoryStreamingService`.
+    - **`ringside-service` (`858154b`, `12abe25`):** Emits nested `TOURNAMENT_LIFECYCLE` → `DIVISION_LIFECYCLE` → `BRACKET_LIFECYCLE` → `MATCH_LIFECYCLE` milestone rollups and setup/rule-override audit events while keeping `tournament.score_events` local.
+  - **Frontend (`kuleana-frontend`, `1cd680a`, `ffa9b62`):** Updated `apps/kule-tracker` with labels, filters, tree badges, and audit action labels for all 11 global lifecycles and policy audit actions.
 - **Neon Dev**
   - Configured `.env` secrets (`JWT_SECRET`, `INTERNAL_TASK_API_KEY`, `INTERNAL_SERVICE_KEY`) and per-app DB credentials.
   - Registered `keolawong` and promoted to `KULE_SUPER_ADMIN` + `org-admins` (`balloon-fiesta`, `default-org`).

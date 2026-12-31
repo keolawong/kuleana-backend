@@ -10,7 +10,7 @@ Applies to `kuleana-tracker-service` (`:8082`) and `kuleana-tracker-ui` (`:3001`
 
 | Role | Responsibility | Key Grants |
 | :--- | :--- | :--- |
-| Migration owner (`neondb_owner`) | Runs Flyway `V1`–`V28` + `R__` | Owns all `tracker.*` tables & triggers |
+| Migration owner (`neondb_owner`) | Runs Flyway `V1`–`V30` + `R__` | Owns all `tracker.*` tables & triggers |
 | Runtime app (`tracker_app`) | Spring Data JPA / API traffic | CRUD on operational tables; `SELECT, INSERT` only on `audit_event*`, `audit_checkpoint`, `control_evaluation*`, `approval_decision`; `DELETE, TRUNCATE` revoked on evidence tables; `SELECT`-only on `auth` |
 | Audit sealer (`tracker_audit_sealer`) | Async hash-chain sealer (`AuditSealerConfig`) | `SELECT` + column-level `UPDATE (seq, prev_hash, hash, sealed_at)` on `audit_event*` where `hash IS NULL`; `INSERT` on `audit_checkpoint` |
 
@@ -37,6 +37,8 @@ Never commit real secrets. Configure these in `.env` (local) or GCP Secret Manag
   - `auth-service` signing keys (outside local/test profiles): `AUTH_JWT_PRIVATE_KEY_PEM`, `AUTH_JWT_PUBLIC_KEY_PEM`, `AUTH_JWT_KEY_ID`
   - `AUTH_JWKS_URI` (defaults to `http://auth-service:8081/.well-known/jwks.json` in Docker Compose; RS256 public keys)
   - **`INTERNAL_TASK_API_KEY`** and **`INTERNAL_SERVICE_KEY`** (mandatory fail-fast in `docker-compose.yml`; min 16 chars, recommend 32-byte CSPRNG; `/api/internal/**` accepts `X-Internal-Service-Key`, `X-Internal-Task-Key`, or `X-Internal-Api-Key`)
+  - **`AUDIT_IP_HMAC_KEY`**: HMAC-SHA256 secret used by `tracker-service` `PiiRedactor.redactIp()` (minimum 32 random bytes in Test/Prod; defaults to a local dev placeholder in `docker-compose.yml`).
+  - **`TRACKER_BASE_URL`**: Internal service URL (default `http://tracker-service:8082` in `docker-compose.yml`) wired into `auth-service`, `assets-service`, `intake-service`, and `ringside-service` for `/api/internal/ingest/**` calls.
   - `security.revocation.allow-noop: false` is enforced in `application-prod.yaml` (fail-closed token revocation).
 - **Flyway Role Placeholder:** `docker-compose.yml` passes `SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER` from `DB_TRACKER_APP_USER` (falling back to `DB_APP_USER`).
 - **CORS:** `CORS_ALLOWED_ORIGINS` (must include `http://localhost:8080` and `http://localhost:3001` for local Docker UI)
@@ -57,7 +59,7 @@ Always run `clean` before `bootJar` to avoid stale JARs in `services/tracker-ser
 Set-Location h:\git\kuleana-backend
 .\gradlew.bat :services:tracker-service:clean :services:tracker-service:bootJar -x test --no-daemon
 
-# Confirm V22–V28 and R__grant_role_permissions.sql are packaged
+# Confirm V22–V30 and R__grant_role_permissions.sql are packaged
 jar tf services\tracker-service\build\libs\tracker-service-1.1.0-SNAPSHOT.jar | Select-String "migration"
 
 # Rebuild & restart tracker backend + UI
@@ -68,12 +70,15 @@ docker compose up -d --build --no-deps tracker-service kule-tracker
 
 ---
 
-## 4. Verify Flyway `v28`, Health & Edge Security
+## 4. Verify Flyway `v30`, Health & Edge Security
+
+- **`V29__seed_global_process_definitions_and_align_audit_entity_id.sql`:** Idempotently aligns `tracker.audit_event.entity_id` to `VARCHAR(160)` (converting from `V24` `UUID` if present) and seeds 9 global `PUBLISHED` (`org_id IS NULL`) process definitions (`USER_LIFECYCLE`, `REGISTRATION_LIFECYCLE`, `ASSET_LIFECYCLE`, `ASSET_ACTION`, `CREDIT_REPORT_LIFECYCLE`, `DEVICE_LIFECYCLE`, `DIVISION_LIFECYCLE`, `BRACKET_LIFECYCLE`, `MATCH_LIFECYCLE`).
+- **`V30__seed_operation_and_tournament_lifecycles.sql`:** Seeds global `PUBLISHED` root definitions `OPERATION_LIFECYCLE` and `TOURNAMENT_LIFECYCLE` (with step definitions and linear `SEQUENCE` edges) so all 11 canonical lifecycles are present.
 
 > **Pre-existing DB note:** Legacy migrations `V15`–`V20` and `V28` were updated with idempotent `DO $$` / `to_regclass(...)` / `pg_roles` guards so fresh DBs work cleanly when `auth-service` V6+ runs first. On older DBs where `V15`–`V20` or `V28` already ran, execute `flyway repair` once due to checksum changes.
 
 ```bash
-# 1. Confirm Flyway migrated tracker schema to v28
+# 1. Confirm Flyway migrated tracker schema to v30
 docker logs kuleana-tracker-service --tail 80 | grep -iE "Flyway|DbMigrate|version|ensure_monthly_partitions"
 
 # 2. Backend health, readiness & liveness (bound to 127.0.0.1:8082 in Docker Compose)
