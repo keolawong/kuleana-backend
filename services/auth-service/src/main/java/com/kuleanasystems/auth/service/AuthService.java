@@ -169,6 +169,9 @@ public class AuthService {
                 false, null, null, null, httpReq
         );
         trackerEmitter.emitUserCreated(orgId, user.getId(), user.getId(), false, initialGroupIds, "SELF_REGISTER");
+        if (orgId != null && !initialGroupIds.isEmpty()) {
+            trackerEmitter.emitUserAccessProvisioned(orgId, user.getId(), user.getId(), initialGroupIds, "SELF_REGISTER");
+        }
 
         return new AuthDtos.RegisterResponse(
                 user.getId(),

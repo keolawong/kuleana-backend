@@ -101,6 +101,7 @@ public class SuperAccessService {
         auditLogService.record(ctx.userId(), ctx.username(), "ORG_CREATE",
                 null, org.getId(), "ORGANIZATION", org.getId(), true, null, null,
                 Map.of("slug", org.getSlug(), "name", org.getName()), httpReq);
+        trackerEmitter.emitOrganizationCreated(org.getId(), ctx.userId(), enabled);
 
         return toOrgDetail(org, enabled);
     }
@@ -111,13 +112,33 @@ public class SuperAccessService {
     ) {
         Organization org = organizationRepo.findById(orgId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Organization not found"));
-        org.setSlug(req.slug().trim().toLowerCase());
-        org.setName(req.name().trim());
+        String previousStatus = org.getStatus();
+        List<String> changedFields = new ArrayList<>();
+        String newSlug = req.slug().trim().toLowerCase();
+        String newName = req.name().trim();
+        if (!Objects.equals(org.getSlug(), newSlug)) {
+            changedFields.add("slug");
+        }
+        if (!Objects.equals(org.getName(), newName)) {
+            changedFields.add("name");
+        }
+        if (!Objects.equals(org.getDescription(), req.description())) {
+            changedFields.add("description");
+        }
+        org.setSlug(newSlug);
+        org.setName(newName);
         org.setDescription(req.description());
         if (req.status() != null) {
-            org.setStatus(normalizeOrgStatus(req.status()));
+            String normalizedStatus = normalizeOrgStatus(req.status());
+            if (!Objects.equals(org.getStatus(), normalizedStatus)) {
+                changedFields.add("status");
+            }
+            org.setStatus(normalizedStatus);
         }
         if (req.allowPublicRegistration() != null) {
+            if (!Objects.equals(org.getAllowPublicRegistration(), req.allowPublicRegistration())) {
+                changedFields.add("allowPublicRegistration");
+            }
             org.setAllowPublicRegistration(req.allowPublicRegistration());
         }
         org = organizationRepo.save(org);
@@ -133,6 +154,7 @@ public class SuperAccessService {
         auditLogService.record(ctx.userId(), ctx.username(), "ORG_UPDATE",
                 orgId, orgId, "ORGANIZATION", orgId, true, null, null,
                 Map.of("slug", org.getSlug(), "status", org.getStatus()), httpReq);
+        trackerEmitter.emitOrganizationUpdated(orgId, ctx.userId(), previousStatus, org.getStatus(), changedFields);
 
         return toOrgDetail(org, enabledCodes);
     }
@@ -163,11 +185,13 @@ public class SuperAccessService {
             }
         }
 
+        List<String> sortedEnabled = enabledSet.stream().sorted().toList();
         auditLogService.record(ctx.userId(), ctx.username(), "ORG_APPS_UPDATED",
                 orgId, orgId, "ORGANIZATION", orgId, true, null, null,
                 Map.of("enabledAppCodes", enabledSet), httpReq);
+        trackerEmitter.emitOrganizationAppsUpdated(orgId, ctx.userId(), sortedEnabled);
         trackerEmitter.emitSubAppTierMatrixUpdated(orgId, ctx.userId(), orgId.toString(),
-                Map.of("enabledAppCodes", enabledSet.stream().sorted().toList()));
+                Map.of("enabledAppCodes", sortedEnabled));
     }
 
     @Transactional(readOnly = true)

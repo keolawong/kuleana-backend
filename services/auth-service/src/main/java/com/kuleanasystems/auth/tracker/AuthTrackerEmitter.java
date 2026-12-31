@@ -109,6 +109,186 @@ public class AuthTrackerEmitter {
         client.emitProcessHop(orgId, event);
     }
 
+    // --- ORGANIZATION_LIFECYCLE Process Hops ---
+
+    public void emitOrganizationCreated(UUID orgId, UUID actorId, List<String> enabledAppCodes) {
+        if (orgId == null) return;
+        OffsetDateTime now = nowUtc();
+        List<String> appCodes = toSortedStringList(enabledAppCodes);
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("status", "ACTIVE");
+        after.put("enabledAppCodes", appCodes);
+
+        CanonicalPayload payload = new CanonicalPayload(
+                new Who(actorId != null ? actorId.toString() : "system", actorId != null ? "USER" : "SYSTEM", null, null),
+                new What(TrackerEventDtos.SOURCE_SERVICE, "ORGANIZATION", orgId.toString(), "Organization created"),
+                new When(now),
+                new Delta(List.of("status", "enabledAppCodes"), null, after),
+                new Why("ORGANIZATION_CREATED", null, null)
+        );
+        ProcessHopEvent event = new ProcessHopEvent(
+                "auth:organization:" + orgId + ":CREATED:INIT",
+                TrackerEventDtos.ORGANIZATION_LIFECYCLE,
+                orgId.toString(),
+                null,
+                null,
+                "CREATED",
+                "START",
+                "ACTIVE",
+                actorId != null ? actorId.toString() : null,
+                null,
+                now,
+                payload,
+                null,
+                null
+        );
+        client.emitProcessHop(orgId, event);
+    }
+
+    public void emitOrganizationUpdated(
+            UUID orgId,
+            UUID actorId,
+            String previousStatus,
+            String newStatus,
+            List<String> changedFields
+    ) {
+        if (orgId == null) return;
+        String prev = previousStatus != null ? previousStatus.trim().toUpperCase(Locale.ROOT) : null;
+        String next = newStatus != null ? newStatus.trim().toUpperCase(Locale.ROOT) : null;
+
+        String stepKey;
+        String status;
+        String reasonCode;
+        if ("SUSPENDED".equals(next) && !"SUSPENDED".equals(prev)) {
+            stepKey = "SUSPENDED";
+            status = "SUSPENDED";
+            reasonCode = "ORGANIZATION_SUSPENDED";
+        } else if ("ACTIVE".equals(next) && "SUSPENDED".equals(prev)) {
+            stepKey = "REACTIVATED";
+            status = "ACTIVE";
+            reasonCode = "ORGANIZATION_REACTIVATED";
+        } else {
+            stepKey = "CONFIGURED";
+            status = next != null ? next : "ACTIVE";
+            reasonCode = "ORGANIZATION_CONFIGURED";
+        }
+
+        List<String> fields = toSortedStringList(changedFields);
+        OffsetDateTime now = nowUtc();
+        Map<String, Object> before = prev != null ? Map.of("status", prev) : null;
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("status", status);
+        after.put("changedFieldCount", fields.size());
+
+        CanonicalPayload payload = new CanonicalPayload(
+                new Who(actorId != null ? actorId.toString() : "system", actorId != null ? "USER" : "SYSTEM", null, null),
+                new What(TrackerEventDtos.SOURCE_SERVICE, "ORGANIZATION", orgId.toString(),
+                        "SUSPENDED".equals(stepKey) ? "Organization suspended"
+                                : "REACTIVATED".equals(stepKey) ? "Organization reactivated"
+                                : "Organization configured"),
+                new When(now),
+                new Delta(fields, before, after),
+                new Why(reasonCode, null, null)
+        );
+        ProcessHopEvent event = new ProcessHopEvent(
+                "auth:organization:" + orgId + ":" + stepKey + ":" + UUID.randomUUID(),
+                TrackerEventDtos.ORGANIZATION_LIFECYCLE,
+                orgId.toString(),
+                null,
+                null,
+                stepKey,
+                "ADVANCE",
+                status,
+                actorId != null ? actorId.toString() : null,
+                null,
+                now,
+                payload,
+                null,
+                null
+        );
+        client.emitProcessHop(orgId, event);
+    }
+
+    public void emitOrganizationAppsUpdated(UUID orgId, UUID actorId, List<String> enabledAppCodes) {
+        if (orgId == null) return;
+        OffsetDateTime now = nowUtc();
+        List<String> appCodes = toSortedStringList(enabledAppCodes);
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("enabledAppCodes", appCodes);
+
+        CanonicalPayload payload = new CanonicalPayload(
+                new Who(actorId != null ? actorId.toString() : "system", actorId != null ? "USER" : "SYSTEM", null, null),
+                new What(TrackerEventDtos.SOURCE_SERVICE, "ORGANIZATION", orgId.toString(), "Organization enabled apps updated"),
+                new When(now),
+                new Delta(List.of("enabledAppCodes"), null, after),
+                new Why("ORGANIZATION_APPS_UPDATED", null, null)
+        );
+        ProcessHopEvent event = new ProcessHopEvent(
+                "auth:organization:" + orgId + ":APPS_UPDATED:" + UUID.randomUUID(),
+                TrackerEventDtos.ORGANIZATION_LIFECYCLE,
+                orgId.toString(),
+                null,
+                null,
+                "APPS_UPDATED",
+                "ADVANCE",
+                "ACTIVE",
+                actorId != null ? actorId.toString() : null,
+                null,
+                now,
+                payload,
+                null,
+                null
+        );
+        client.emitProcessHop(orgId, event);
+    }
+
+    // --- USER_ACCESS_LIFECYCLE Child Process Hops (under ORGANIZATION_LIFECYCLE) ---
+
+    public void emitUserAccessProvisioned(
+            UUID orgId,
+            UUID userId,
+            UUID actorId,
+            List<UUID> initialGroupIds,
+            String reasonCode
+    ) {
+        if (orgId == null || userId == null) return;
+        OffsetDateTime now = nowUtc();
+        List<String> groupIdStrings = toSortedIdList(initialGroupIds);
+        String accessExternalId = orgId + ":" + userId;
+        String safeReason = (reasonCode != null && !reasonCode.isBlank()) ? reasonCode : "USER_ACCESS_PROVISIONED";
+
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("orgId", orgId.toString());
+        after.put("userId", userId.toString());
+        after.put("groupIds", groupIdStrings);
+
+        CanonicalPayload payload = new CanonicalPayload(
+                new Who(actorId != null ? actorId.toString() : userId.toString(), "USER", null, null),
+                new What(TrackerEventDtos.SOURCE_SERVICE, "USER_ORG_ACCESS", accessExternalId,
+                        "User organization access provisioned"),
+                new When(now),
+                new Delta(List.of("groupIds"), null, after),
+                new Why(safeReason, null, null)
+        );
+        ProcessHopEvent event = new ProcessHopEvent(
+                "auth:user_access:" + orgId + ":" + userId + ":PROVISIONED:INIT",
+                TrackerEventDtos.USER_ACCESS_LIFECYCLE,
+                accessExternalId,
+                null,
+                null,
+                "PROVISIONED",
+                "START",
+                "ACTIVE",
+                userId.toString(),
+                null,
+                now,
+                payload,
+                TrackerEventDtos.ORGANIZATION_LIFECYCLE,
+                orgId.toString()
+        );
+        client.emitProcessHop(orgId, event);
+    }
+
     public void emitUserGroupsUpdated(
             UUID orgId,
             UUID userId,
@@ -117,13 +297,19 @@ public class AuthTrackerEmitter {
             Collection<UUID> removedGroupIds,
             Collection<UUID> currentGroupIds
     ) {
-        if (userId == null) return;
+        if (orgId == null || userId == null) return;
         List<String> added = toSortedIdList(addedGroupIds);
         List<String> removed = toSortedIdList(removedGroupIds);
         if (added.isEmpty() && removed.isEmpty()) {
             return;
         }
+        boolean revoked = currentGroupIds != null && currentGroupIds.isEmpty();
+        String stepKey = revoked ? "REVOKED" : "GROUPS_UPDATED";
+        String action = revoked ? "COMPLETE" : "ADVANCE";
+        String status = revoked ? "REVOKED" : "ACTIVE";
+        String accessExternalId = orgId + ":" + userId;
         OffsetDateTime now = nowUtc();
+
         Map<String, Object> before = new LinkedHashMap<>();
         before.put("removedGroupIds", removed);
 
@@ -135,26 +321,27 @@ public class AuthTrackerEmitter {
 
         CanonicalPayload payload = new CanonicalPayload(
                 new Who(actorId != null ? actorId.toString() : "system", actorId != null ? "USER" : "SYSTEM", null, null),
-                new What(TrackerEventDtos.SOURCE_SERVICE, "USER_ACCOUNT", userId.toString(), "User group memberships updated"),
+                new What(TrackerEventDtos.SOURCE_SERVICE, "USER_ORG_ACCESS", accessExternalId,
+                        revoked ? "User organization access revoked" : "User organization group memberships updated"),
                 new When(now),
                 new Delta(List.of("groupIds"), before, after),
-                new Why("GROUPS_UPDATED", null, null)
+                new Why(revoked ? "USER_ACCESS_REVOKED" : "GROUPS_UPDATED", null, null)
         );
         ProcessHopEvent event = new ProcessHopEvent(
-                "auth:user:" + userId + ":GROUPS_UPDATED:" + UUID.randomUUID(),
-                TrackerEventDtos.USER_LIFECYCLE,
-                userId.toString(),
+                "auth:user_access:" + orgId + ":" + userId + ":" + stepKey + ":" + UUID.randomUUID(),
+                TrackerEventDtos.USER_ACCESS_LIFECYCLE,
+                accessExternalId,
                 null,
                 null,
-                "GROUPS_UPDATED",
-                "ADVANCE",
-                "ACTIVE",
+                stepKey,
+                action,
+                status,
                 userId.toString(),
                 null,
                 now,
                 payload,
-                null,
-                null
+                TrackerEventDtos.ORGANIZATION_LIFECYCLE,
+                orgId.toString()
         );
         client.emitProcessHop(orgId, event);
     }
@@ -535,6 +722,19 @@ public class AuthTrackerEmitter {
         return ids.stream()
                 .filter(Objects::nonNull)
                 .map(UUID::toString)
+                .distinct()
+                .sorted()
+                .toList();
+    }
+
+    private static List<String> toSortedStringList(Collection<String> values) {
+        if (values == null || values.isEmpty()) {
+            return List.of();
+        }
+        return values.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
                 .distinct()
                 .sorted()
                 .toList();

@@ -38,6 +38,7 @@ class OrgAccessServiceTest {
     private UserAccessGroupRepository userAccessGroupRepo;
     private GroupAppAccessRepository groupAppAccessRepo;
     private GroupAssetPermissionRepository groupAssetPermRepo;
+    private AuthTrackerEmitter trackerEmitter;
     private OrgAccessService service;
 
     @BeforeEach
@@ -50,11 +51,12 @@ class OrgAccessServiceTest {
         userAccessGroupRepo = mock(UserAccessGroupRepository.class);
         groupAppAccessRepo = mock(GroupAppAccessRepository.class);
         groupAssetPermRepo = mock(GroupAssetPermissionRepository.class);
+        trackerEmitter = mock(AuthTrackerEmitter.class);
         service = new OrgAccessService(
                 orgRepo, userRepo, subAppRepo, orgSubAppRepo,
                 accessGroupRepo, userAccessGroupRepo, groupAppAccessRepo, groupAssetPermRepo,
                 mock(EffectiveAccessService.class), mock(UserTokenRevocationChecker.class),
-                mock(AuditLogService.class), mock(AuthTrackerEmitter.class), new BCryptPasswordEncoder()
+                mock(AuditLogService.class), trackerEmitter, new BCryptPasswordEncoder()
         );
     }
 
@@ -235,5 +237,46 @@ class OrgAccessServiceTest {
         org.mockito.Mockito.verify(accessGroupRepo, org.mockito.Mockito.times(2)).save(org.mockito.ArgumentMatchers.any(AccessGroup.class));
         // Only 2 business-app grants created (staff->tracker OPERATOR, viewers->tracker VIEWER)
         org.mockito.Mockito.verify(groupAppAccessRepo, org.mockito.Mockito.times(2)).save(org.mockito.ArgumentMatchers.any(GroupAppAccess.class));
+    }
+
+    @Test
+    void createUserEmitsBothUserCreatedAndUserAccessProvisioned() {
+        UUID orgId = UUID.randomUUID();
+        UUID adminId = UUID.randomUUID();
+        UUID groupId = UUID.randomUUID();
+        OrgContext ctx = new OrgContext(adminId, "admin", orgId, false, false,
+                Set.of(PlatformRole.ORG_ADMIN), Map.of(SubApp.ACCESS, AccessTier.ORG_ADMIN), List.of());
+
+        when(userRepo.existsByUsernameIgnoreCase("newuser")).thenReturn(false);
+        when(userRepo.save(org.mockito.ArgumentMatchers.any(User.class))).thenAnswer(inv -> {
+            User u = inv.getArgument(0);
+            u.setId(UUID.randomUUID());
+            return u;
+        });
+        when(accessGroupRepo.findById(groupId)).thenReturn(Optional.of(
+                AccessGroup.builder().id(groupId).orgId(orgId).slug("staff").displayName("Staff").idpProvider("LOCAL").isActive(true).build()
+        ));
+
+        AccessDtos.OrgUserResponse resp = service.createUser(
+                ctx,
+                new AccessDtos.CreateUserRequest("newuser", "StrongPass1!", "New", "User", "New User", List.of(groupId)),
+                new MockHttpServletRequest()
+        );
+
+        org.mockito.Mockito.verify(trackerEmitter).emitUserCreated(
+                org.mockito.ArgumentMatchers.eq(orgId),
+                org.mockito.ArgumentMatchers.eq(resp.id()),
+                org.mockito.ArgumentMatchers.eq(adminId),
+                org.mockito.ArgumentMatchers.eq(false),
+                org.mockito.ArgumentMatchers.eq(List.of(groupId)),
+                org.mockito.ArgumentMatchers.eq("ADMIN_CREATE")
+        );
+        org.mockito.Mockito.verify(trackerEmitter).emitUserAccessProvisioned(
+                org.mockito.ArgumentMatchers.eq(orgId),
+                org.mockito.ArgumentMatchers.eq(resp.id()),
+                org.mockito.ArgumentMatchers.eq(adminId),
+                org.mockito.ArgumentMatchers.eq(List.of(groupId)),
+                org.mockito.ArgumentMatchers.eq("ADMIN_CREATE")
+        );
     }
 }

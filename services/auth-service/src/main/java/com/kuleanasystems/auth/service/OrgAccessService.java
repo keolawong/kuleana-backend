@@ -133,6 +133,7 @@ public class OrgAccessService {
                 orgId, orgId, "USER", user.getId(), ctx.superAdmin(), null, null,
                 Map.of("username", username, "groupIds", groupIds), httpReq);
         trackerEmitter.emitUserCreated(orgId, user.getId(), ctx.userId(), false, groupIds, "ADMIN_CREATE");
+        trackerEmitter.emitUserAccessProvisioned(orgId, user.getId(), ctx.userId(), groupIds, "ADMIN_CREATE");
 
         return new AccessDtos.OrgUserResponse(user.getId(), user.getUsername(), user.getDisplayName(), user.getStatus(), assigned);
     }

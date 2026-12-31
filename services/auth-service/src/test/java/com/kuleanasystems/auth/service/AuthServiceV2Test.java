@@ -43,6 +43,9 @@ class AuthServiceV2Test {
     private UserRepository userRepo;
     private OrganizationRepository orgRepo;
     private RefreshTokenRepository refreshRepo;
+    private AccessGroupRepository accessGroupRepo;
+    private UserAccessGroupRepository userAccessGroupRepo;
+    private CaptchaVerificationService captchaVerificationService;
     private EffectiveAccessService effectiveAccessService;
     private AuditLogService auditLogService;
     private AuthTrackerEmitter trackerEmitter;
@@ -60,9 +63,9 @@ class AuthServiceV2Test {
         trackerEmitter = mock(AuthTrackerEmitter.class);
         jwtTokenProvider = new JwtTokenProvider(new RsaKeyProvider(), Duration.ofMinutes(15));
         passwordEncoder = new BCryptPasswordEncoder();
-        AccessGroupRepository accessGroupRepo = mock(AccessGroupRepository.class);
-        UserAccessGroupRepository userAccessGroupRepo = mock(UserAccessGroupRepository.class);
-        CaptchaVerificationService captchaVerificationService = mock(CaptchaVerificationService.class);
+        accessGroupRepo = mock(AccessGroupRepository.class);
+        userAccessGroupRepo = mock(UserAccessGroupRepository.class);
+        captchaVerificationService = mock(CaptchaVerificationService.class);
         authService = new AuthService(
                 userRepo, orgRepo, accessGroupRepo, userAccessGroupRepo,
                 refreshRepo, effectiveAccessService, captchaVerificationService,
@@ -279,6 +282,34 @@ class AuthServiceV2Test {
                 .isInstanceOf(org.springframework.security.authentication.BadCredentialsException.class);
 
         verify(trackerEmitter).emitLoginFailed(isNull(), isNull(), eq("INVALID_CREDENTIALS"));
+    }
+
+    @Test
+    void registerEmitsUserAccessProvisionedWhenInitialOrgGroupAssigned() {
+        UUID orgId = UUID.randomUUID();
+        UUID groupId = UUID.randomUUID();
+        when(captchaVerificationService.verifyCaptcha(any(), any())).thenReturn(true);
+        when(userRepo.findByUsernameIgnoreCase("newreg")).thenReturn(Optional.empty());
+        when(userRepo.save(any(User.class))).thenAnswer(inv -> {
+            User u = inv.getArgument(0);
+            u.setId(UUID.randomUUID());
+            return u;
+        });
+        when(orgRepo.findBySlugIgnoreCase("test-org")).thenReturn(Optional.of(
+                Organization.builder().id(orgId).slug("test-org").name("Test Org").status("ACTIVE").build()
+        ));
+        when(accessGroupRepo.findByOrgIdAndSlugIgnoreCase(orgId, "members")).thenReturn(Optional.of(
+                com.kuleanasystems.auth.entity.AccessGroup.builder()
+                        .id(groupId).orgId(orgId).slug("members").isActive(true).build()
+        ));
+
+        AuthDtos.RegisterResponse resp = authService.register(
+                new AuthDtos.RegisterRequest("newreg", "StrongPass9!#", "Pat", "Lee", "access", "test-org", "captcha-ok", List.of()),
+                new MockHttpServletRequest()
+        );
+
+        verify(trackerEmitter).emitUserCreated(eq(orgId), eq(resp.id()), eq(resp.id()), eq(false), eq(List.of(groupId)), eq("SELF_REGISTER"));
+        verify(trackerEmitter).emitUserAccessProvisioned(eq(orgId), eq(resp.id()), eq(resp.id()), eq(List.of(groupId)), eq("SELF_REGISTER"));
     }
 
     private static String sha256(String value) {

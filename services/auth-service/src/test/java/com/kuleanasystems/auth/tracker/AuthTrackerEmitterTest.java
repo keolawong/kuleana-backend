@@ -74,7 +74,7 @@ class AuthTrackerEmitterTest {
     }
 
     @Test
-    void emitUserGroupsUpdatedRollsUpAddedAndRemovedIds() {
+    void emitUserGroupsUpdatedRollsUpAddedAndRemovedIdsUnderOrganizationLifecycle() {
         UUID orgId = UUID.randomUUID();
         UUID userId = UUID.randomUUID();
         UUID actorId = UUID.randomUUID();
@@ -87,10 +87,114 @@ class AuthTrackerEmitterTest {
         verify(mockClient).emitProcessHop(eq(orgId), captor.capture());
 
         ProcessHopEvent event = captor.getValue();
+        assertThat(event.processDefCode()).isEqualTo("USER_ACCESS_LIFECYCLE");
+        assertThat(event.externalId()).isEqualTo(orgId + ":" + userId);
+        assertThat(event.parentProcessDefCode()).isEqualTo("ORGANIZATION_LIFECYCLE");
+        assertThat(event.parentExternalId()).isEqualTo(orgId.toString());
         assertThat(event.stepKey()).isEqualTo("GROUPS_UPDATED");
-        assertThat(event.idempotencyKey()).startsWith("auth:user:" + userId + ":GROUPS_UPDATED:");
+        assertThat(event.action()).isEqualTo("ADVANCE");
+        assertThat(event.status()).isEqualTo("ACTIVE");
+        assertThat(event.idempotencyKey()).startsWith("auth:user_access:" + orgId + ":" + userId + ":GROUPS_UPDATED:");
         assertThat(event.payload().delta().before()).containsKey("removedGroupIds");
         assertThat(event.payload().delta().after()).containsKey("addedGroupIds");
+    }
+
+    @Test
+    void emitUserGroupsUpdatedEmitsRevokedWhenResultingGroupsEmpty() {
+        UUID orgId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID actorId = UUID.randomUUID();
+        UUID removed = UUID.randomUUID();
+
+        emitter.emitUserGroupsUpdated(orgId, userId, actorId, List.of(), List.of(removed), List.of());
+
+        ArgumentCaptor<ProcessHopEvent> captor = ArgumentCaptor.forClass(ProcessHopEvent.class);
+        verify(mockClient).emitProcessHop(eq(orgId), captor.capture());
+
+        ProcessHopEvent event = captor.getValue();
+        assertThat(event.processDefCode()).isEqualTo("USER_ACCESS_LIFECYCLE");
+        assertThat(event.externalId()).isEqualTo(orgId + ":" + userId);
+        assertThat(event.parentProcessDefCode()).isEqualTo("ORGANIZATION_LIFECYCLE");
+        assertThat(event.parentExternalId()).isEqualTo(orgId.toString());
+        assertThat(event.stepKey()).isEqualTo("REVOKED");
+        assertThat(event.action()).isEqualTo("COMPLETE");
+        assertThat(event.status()).isEqualTo("REVOKED");
+        assertThat(event.idempotencyKey()).startsWith("auth:user_access:" + orgId + ":" + userId + ":REVOKED:");
+    }
+
+    @Test
+    void emitOrganizationLifecycleEventsProduceZeroPiiPayloads() throws Exception {
+        UUID orgId = UUID.randomUUID();
+        UUID actorId = UUID.randomUUID();
+
+        emitter.emitOrganizationCreated(orgId, actorId, List.of("tracker", "access"));
+        emitter.emitOrganizationUpdated(orgId, actorId, "ACTIVE", "SUSPENDED", List.of("status", "name"));
+        emitter.emitOrganizationUpdated(orgId, actorId, "SUSPENDED", "ACTIVE", List.of("status"));
+        emitter.emitOrganizationUpdated(orgId, actorId, "ACTIVE", "ACTIVE", List.of("description"));
+        emitter.emitOrganizationAppsUpdated(orgId, actorId, List.of("intake", "assets"));
+
+        ArgumentCaptor<ProcessHopEvent> captor = ArgumentCaptor.forClass(ProcessHopEvent.class);
+        verify(mockClient, org.mockito.Mockito.times(5)).emitProcessHop(eq(orgId), captor.capture());
+
+        List<ProcessHopEvent> events = captor.getAllValues();
+        ProcessHopEvent created = events.get(0);
+        assertThat(created.idempotencyKey()).isEqualTo("auth:organization:" + orgId + ":CREATED:INIT");
+        assertThat(created.processDefCode()).isEqualTo("ORGANIZATION_LIFECYCLE");
+        assertThat(created.externalId()).isEqualTo(orgId.toString());
+        assertThat(created.stepKey()).isEqualTo("CREATED");
+        assertThat(created.action()).isEqualTo("START");
+        assertThat(created.payload().delta().after()).containsEntry("enabledAppCodes", List.of("access", "tracker"));
+
+        assertThat(events.get(1).stepKey()).isEqualTo("SUSPENDED");
+        assertThat(events.get(1).status()).isEqualTo("SUSPENDED");
+        assertThat(events.get(2).stepKey()).isEqualTo("REACTIVATED");
+        assertThat(events.get(2).status()).isEqualTo("ACTIVE");
+        assertThat(events.get(3).stepKey()).isEqualTo("CONFIGURED");
+        assertThat(events.get(4).stepKey()).isEqualTo("APPS_UPDATED");
+        assertThat(events.get(4).payload().delta().after()).containsEntry("enabledAppCodes", List.of("assets", "intake"));
+
+        for (ProcessHopEvent ev : events) {
+            String json = objectMapper.writeValueAsString(ev).toLowerCase();
+            assertThat(json)
+                    .doesNotContain("email")
+                    .doesNotContain("password")
+                    .doesNotContain("username")
+                    .doesNotContain("token");
+        }
+    }
+
+    @Test
+    void emitUserAccessProvisionedLinksToParentOrganizationLifecycleAndZeroPii() throws Exception {
+        UUID orgId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID actorId = UUID.randomUUID();
+        UUID groupA = UUID.randomUUID();
+        UUID groupB = UUID.randomUUID();
+
+        emitter.emitUserAccessProvisioned(orgId, userId, actorId, List.of(groupB, groupA), "ADMIN_CREATE");
+
+        ArgumentCaptor<ProcessHopEvent> captor = ArgumentCaptor.forClass(ProcessHopEvent.class);
+        verify(mockClient).emitProcessHop(eq(orgId), captor.capture());
+
+        ProcessHopEvent event = captor.getValue();
+        assertThat(event.idempotencyKey()).isEqualTo("auth:user_access:" + orgId + ":" + userId + ":PROVISIONED:INIT");
+        assertThat(event.processDefCode()).isEqualTo("USER_ACCESS_LIFECYCLE");
+        assertThat(event.externalId()).isEqualTo(orgId + ":" + userId);
+        assertThat(event.parentProcessDefCode()).isEqualTo("ORGANIZATION_LIFECYCLE");
+        assertThat(event.parentExternalId()).isEqualTo(orgId.toString());
+        assertThat(event.stepKey()).isEqualTo("PROVISIONED");
+        assertThat(event.action()).isEqualTo("START");
+        assertThat(event.status()).isEqualTo("ACTIVE");
+        assertThat(event.payload().why().reasonCode()).isEqualTo("ADMIN_CREATE");
+
+        String json = objectMapper.writeValueAsString(event).toLowerCase();
+        assertThat(json)
+                .doesNotContain("username")
+                .doesNotContain("firstname")
+                .doesNotContain("lastname")
+                .doesNotContain("displayname")
+                .doesNotContain("email")
+                .doesNotContain("password");
     }
 
     @Test

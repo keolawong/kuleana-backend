@@ -17,6 +17,8 @@ public final class TrackerEventDtos {
     public static final String SOURCE_SERVICE = "auth-service";
     public static final String USER_LIFECYCLE = "USER_LIFECYCLE";
     public static final String PASSWORD_RESET_LIFECYCLE = "PASSWORD_RESET_LIFECYCLE";
+    public static final String ORGANIZATION_LIFECYCLE = "ORGANIZATION_LIFECYCLE";
+    public static final String USER_ACCESS_LIFECYCLE = "USER_ACCESS_LIFECYCLE";
 
     private TrackerEventDtos() {}
 
