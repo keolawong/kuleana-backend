@@ -290,12 +290,15 @@ public class RegistrationFormService {
             form.setEventTimezone(req.getEventTimezone().trim());
         }
         form.setGoLiveAtUtc(req.getGoLiveAtUtc());
+        boolean wasActive = Boolean.TRUE.equals(form.getIsActive());
         if (req.getIsActive() != null) {
             form.setIsActive(req.getIsActive());
         }
 
         RegistrationForm saved = formRepository.save(form);
-        trackingService.recordAdminEvent(orgId, saved.getId(), null, "form.basics_updated",
+        boolean archived = wasActive && !Boolean.TRUE.equals(saved.getIsActive());
+        trackingService.recordAdminEvent(orgId, saved.getId(), null,
+                archived ? "form.archived" : "form.basics_updated",
                 "FORM", saved.getId().toString(), null, null, null);
         return saved;
     }
@@ -430,6 +433,7 @@ public class RegistrationFormService {
         if (req.getGoLiveAtUtc() != null) {
             form.setGoLiveAtUtc(req.getGoLiveAtUtc());
         }
+        boolean wasActive = Boolean.TRUE.equals(form.getIsActive());
         if (req.getIsActive() != null) {
             form.setIsActive(req.getIsActive());
         }
@@ -551,6 +555,9 @@ public class RegistrationFormService {
             saveMeta.put("version", publishedVersionNum);
             trackingService.recordAdminEvent(orgId, form.getId(), trackedVersion != null ? trackedVersion.getId() : null,
                     "form.published", "FORM", form.getId().toString(), null, null, saveMeta);
+        } else if (wasActive && !Boolean.TRUE.equals(form.getIsActive())) {
+            trackingService.recordAdminEvent(orgId, form.getId(), trackedVersion != null ? trackedVersion.getId() : null,
+                    "form.archived", "FORM", form.getId().toString(), null, null, saveMeta);
         } else {
             saveMeta.put("autosave", Boolean.TRUE.equals(req.getAutosave()));
             trackingService.recordAdminEvent(orgId, form.getId(), trackedVersion != null ? trackedVersion.getId() : null,

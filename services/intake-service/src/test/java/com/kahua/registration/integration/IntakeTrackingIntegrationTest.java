@@ -6,11 +6,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.WebApplicationContext;
+import com.kahua.registration.service.TrackerEventClient;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -19,6 +22,12 @@ import java.util.UUID;
 
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -35,6 +44,9 @@ class IntakeTrackingIntegrationTest {
 
     @Autowired
     private JwtTokenProvider jwtTokenProvider;
+
+    @MockitoSpyBean
+    private TrackerEventClient trackerEventClient;
 
     private MockMvc mockMvc;
     private UUID orgId;
@@ -332,6 +344,108 @@ class IntakeTrackingIntegrationTest {
         mockMvc.perform(get("/api/registration/my-submissions/{id}/activity", submissionId)
                         .header("Authorization", "Bearer " + otherUserToken))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void formAndRegistrationLifecycleEmitHierarchyAndDraftsWithZeroPii() throws Exception {
+        reset(trackerEventClient);
+        String slug = "hierarchy-test-" + UUID.randomUUID().toString().substring(0, 6);
+        String createPayload = """
+            {
+              "title": "Hierarchy Form",
+              "slug": "%s",
+              "formMode": "SHIFTS_AND_ROLES",
+              "externalEventId": "EVT-%s",
+              "eventTimezone": "America/Denver",
+              "isActive": true
+            }
+            """.formatted(slug, slug);
+
+        MvcResult createRes = mockMvc.perform(post("/api/registration/admin/forms")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(createPayload))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID formId = UUID.fromString(objectMapper.readTree(createRes.getResponse().getContentAsString()).get("id").asText());
+
+        // Publish v1
+        String publishSave = """
+            {
+              "title": "Hierarchy Form",
+              "schemaJson": { "fields": [] },
+              "logicRulesJson": [],
+              "configJson": {},
+              "cutoffWindowsJson": [],
+              "jobs": [],
+              "options": [],
+              "publish": true
+            }
+            """;
+        mockMvc.perform(put("/api/registration/admin/forms/{formId}", formId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("X-Org-Id", orgId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(publishSave))
+                .andExpect(status().isOk());
+
+        // Save registration draft (must emit REGISTRATION_LIFECYCLE DRAFT_SAVED under FORM_LIFECYCLE)
+        String draftPayload = """
+            {
+              "answers": { "email": "alice@example.com", "firstName": "Alice" },
+              "selectedOptionIds": []
+            }
+            """;
+        MvcResult draftRes = mockMvc.perform(post("/api/registration/forms/{slug}/drafts", slug)
+                        .header("Authorization", "Bearer " + userToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(draftPayload))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID draftSubId = UUID.fromString(objectMapper.readTree(draftRes.getResponse().getContentAsString()).get("id").asText());
+
+        // Submit registration
+        String submitPayload = """
+            {
+              "answers": { "email": "alice@example.com", "firstName": "Alice" },
+              "selectedOptionIds": []
+            }
+            """;
+        MvcResult submitRes = mockMvc.perform(post("/api/registration/forms/{slug}/submit", slug)
+                        .header("Authorization", "Bearer " + userToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitPayload))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID subId = UUID.fromString(objectMapper.readTree(submitRes.getResponse().getContentAsString()).get("id").asText());
+
+        // Verify FORM_LIFECYCLE root hops (CREATED + PUBLISHED)
+        verify(trackerEventClient, atLeastOnce()).emitProcessHop(
+                eq(orgId), any(), eq(TrackerEventClient.PROCESS_FORM_LIFECYCLE), eq(formId.toString()),
+                isNull(), isNull(), eq("CREATED"), eq("START"), isNull(), any(), isNull(), any(), any());
+        verify(trackerEventClient, atLeastOnce()).emitProcessHop(
+                eq(orgId), any(), eq(TrackerEventClient.PROCESS_FORM_LIFECYCLE), eq(formId.toString()),
+                isNull(), isNull(), eq("PUBLISHED"), eq("ADVANCE"), isNull(), any(), isNull(), any(), any());
+
+        // Verify REGISTRATION_LIFECYCLE child hops linked to FORM_LIFECYCLE with zero raw PII
+        ArgumentCaptor<JsonNode> draftPayloadCaptor = ArgumentCaptor.forClass(JsonNode.class);
+        verify(trackerEventClient, atLeastOnce()).emitProcessHop(
+                eq(orgId), any(), eq(TrackerEventClient.PROCESS_REGISTRATION_LIFECYCLE), eq(draftSubId.toString()),
+                eq(TrackerEventClient.PROCESS_FORM_LIFECYCLE), eq(formId.toString()),
+                eq("DRAFT_SAVED"), eq("START"), isNull(), any(), isNull(), any(), draftPayloadCaptor.capture());
+        String draftJson = draftPayloadCaptor.getValue().toString();
+        assertFalse(draftJson.contains("alice@example.com"));
+        assertFalse(draftJson.contains("Alice"));
+
+        ArgumentCaptor<JsonNode> submitPayloadCaptor = ArgumentCaptor.forClass(JsonNode.class);
+        verify(trackerEventClient, atLeastOnce()).emitProcessHop(
+                eq(orgId), any(), eq(TrackerEventClient.PROCESS_REGISTRATION_LIFECYCLE), eq(subId.toString()),
+                eq(TrackerEventClient.PROCESS_FORM_LIFECYCLE), eq(formId.toString()),
+                eq("SUBMITTED"), eq("START"), isNull(), any(), isNull(), any(), submitPayloadCaptor.capture());
+        String submitJson = submitPayloadCaptor.getValue().toString();
+        assertFalse(submitJson.contains("alice@example.com"));
+        assertFalse(submitJson.contains("Alice"));
     }
 
     private String buildJwt(String username, String roles, UUID orgId) {

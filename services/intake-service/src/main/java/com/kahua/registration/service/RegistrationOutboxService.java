@@ -91,11 +91,20 @@ public class RegistrationOutboxService {
                     outbox.getId() != null ? outbox.getId().toString() : null,
                     outbox.getEventType(),
                     Map.of("outboxEventType", outbox.getEventType() != null ? outbox.getEventType() : "SYNC"));
+            String formId = null;
+            if (outbox.getPayloadJson() != null && outbox.getPayloadJson().hasNonNull("formId")) {
+                String candidate = outbox.getPayloadJson().get("formId").asText();
+                if (candidate != null && !candidate.isBlank()) {
+                    formId = candidate;
+                }
+            }
             trackerEventClient.emitProcessHop(
                     outbox.getOrgId(),
                     idempotencyKey,
                     TrackerEventClient.PROCESS_REGISTRATION_LIFECYCLE,
                     outbox.getSubmissionId().toString(),
+                    formId != null ? TrackerEventClient.PROCESS_FORM_LIFECYCLE : null,
+                    formId,
                     stepKey,
                     action,
                     status,

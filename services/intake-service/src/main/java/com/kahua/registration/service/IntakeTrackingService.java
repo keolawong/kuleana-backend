@@ -87,9 +87,14 @@ public class IntakeTrackingService {
             "medical_release.starter_loaded"
     );
 
-    private static final Set<String> SKIPPED_SERVER_EVENTS = Set.of(
-            "draft.saved",
-            "form.draft_saved"
+    private static final Set<String> FORM_LIFECYCLE_EVENTS = Set.of(
+            "form.created",
+            "form.draft_saved",
+            "form.basics_updated",
+            "form.version_stamped",
+            "form.published",
+            "form.archived",
+            "form.closed"
     );
 
     private static final Set<String> PRICING_CONFIG_EVENTS = Set.of(
@@ -147,9 +152,6 @@ public class IntakeTrackingService {
                 return;
             }
             String normalizedType = eventType.trim();
-            if (SKIPPED_SERVER_EVENTS.contains(normalizedType)) {
-                return;
-            }
 
             String resolvedActorUserId = actorUserId;
             String resolvedActorRole = actorRole;
@@ -171,6 +173,34 @@ public class IntakeTrackingService {
             List<String> actorRoles = resolvedActorRole != null && !resolvedActorRole.isBlank()
                     ? List.of(resolvedActorRole)
                     : List.of("SYSTEM");
+            OffsetDateTime now = OffsetDateTime.now();
+
+            // Emit FORM_LIFECYCLE (depth = 0) process hops when formId is present
+            if (formId != null) {
+                if ("form.published".equals(normalizedType)) {
+                    emitFormLifecycleHop(orgId, formId, formVersionId, "PUBLISHED", "ADVANCE", null,
+                            normalizedType, actorId, actorType, actorRoles, beforeJson, afterJson, metadataJson, now);
+                } else if ("agreement.created".equals(normalizedType) || "medical_release.saved".equals(normalizedType)) {
+                    emitFormLifecycleHop(orgId, formId, formVersionId, "AGREEMENT_UPDATED", "ADVANCE", null,
+                            normalizedType, actorId, actorType, actorRoles, beforeJson, afterJson, metadataJson, now);
+                } else if (PRICING_CONFIG_EVENTS.contains(normalizedType)) {
+                    emitFormLifecycleHop(orgId, formId, formVersionId, "PRICING_UPDATED", "ADVANCE", null,
+                            normalizedType, actorId, actorType, actorRoles, beforeJson, afterJson, metadataJson, now);
+                } else if (FORM_LIFECYCLE_EVENTS.contains(normalizedType)) {
+                    String stepKey = mapFormLifecycleStepKey(normalizedType);
+                    if (stepKey != null) {
+                        String action = switch (stepKey) {
+                            case "CREATED" -> "START";
+                            case "ARCHIVED" -> "COMPLETE";
+                            default -> "ADVANCE";
+                        };
+                        String status = "ARCHIVED".equals(stepKey) ? "COMPLETED" : null;
+                        emitFormLifecycleHop(orgId, formId, formVersionId, stepKey, action, status,
+                                normalizedType, actorId, actorType, actorRoles, beforeJson, afterJson, metadataJson, now);
+                    }
+                    return;
+                }
+            }
 
             // Route audit-only events directly to tracker-service /api/internal/ingest/audit
             if ("form.published".equals(normalizedType)) {
@@ -191,7 +221,7 @@ public class IntakeTrackingService {
                         beforeJson,
                         afterJson,
                         meta,
-                        OffsetDateTime.now());
+                        now);
                 return;
             }
 
@@ -212,7 +242,7 @@ public class IntakeTrackingService {
                         beforeJson,
                         afterJson,
                         meta,
-                        OffsetDateTime.now());
+                        now);
                 return;
             }
 
@@ -234,20 +264,19 @@ public class IntakeTrackingService {
                         beforeJson,
                         afterJson,
                         meta,
-                        OffsetDateTime.now());
+                        now);
                 return;
             }
 
-            // Route remaining registration lifecycle hops (if any caller invokes recordServerEvent with a submissionId)
+            // Route remaining registration lifecycle hops (depth = 1 under FORM_LIFECYCLE)
             if (submissionId != null) {
                 String stepKey = mapLifecycleStepKey(normalizedType);
                 if (stepKey != null) {
                     String action = switch (stepKey) {
-                        case "SUBMITTED" -> "START";
+                        case "DRAFT_SAVED", "SUBMITTED" -> "START";
                         case "CANCELLED" -> "CANCEL";
                         default -> "ADVANCE";
                     };
-                    OffsetDateTime now = OffsetDateTime.now();
                     Map<String, Object> extraWhat = new LinkedHashMap<>();
                     if (formId != null) extraWhat.put("formId", formId.toString());
                     if (formVersionId != null) extraWhat.put("formVersionId", formVersionId.toString());
@@ -273,11 +302,15 @@ public class IntakeTrackingService {
                             null,
                             null,
                             extraWhat);
+                    String parentDefCode = formId != null ? TrackerEventClient.PROCESS_FORM_LIFECYCLE : null;
+                    String parentExternalId = formId != null ? formId.toString() : null;
                     trackerEventClient.emitProcessHop(
                             orgId,
                             TrackerEventClient.registrationHopIdempotencyKey(submissionId, stepKey, UUID.randomUUID().toString()),
                             TrackerEventClient.PROCESS_REGISTRATION_LIFECYCLE,
                             submissionId.toString(),
+                            parentDefCode,
+                            parentExternalId,
                             stepKey,
                             action,
                             "CANCELLED".equals(stepKey) ? "CANCELLED" : null,
@@ -520,8 +553,77 @@ public class IntakeTrackingService {
         return out;
     }
 
+    private void emitFormLifecycleHop(
+            UUID orgId,
+            UUID formId,
+            UUID formVersionId,
+            String stepKey,
+            String action,
+            String status,
+            String normalizedType,
+            String actorId,
+            String actorType,
+            List<String> actorRoles,
+            JsonNode beforeJson,
+            JsonNode afterJson,
+            JsonNode metadataJson,
+            OffsetDateTime now) {
+        Map<String, Object> extraWhat = new LinkedHashMap<>();
+        if (formVersionId != null) {
+            extraWhat.put("formVersionId", formVersionId.toString());
+        }
+        extraWhat.put("sourceEventType", normalizedType);
+        if (metadataJson != null && metadataJson.isObject()) {
+            for (Map.Entry<String, JsonNode> entry : metadataJson.properties()) {
+                if (entry.getKey() != null && !TrackerEventClient.isPiiKey(entry.getKey()) && entry.getValue().isValueNode()) {
+                    extraWhat.put(entry.getKey(), entry.getValue().asText());
+                }
+            }
+        }
+        ObjectNode payload = trackerEventClient.buildCanonicalPayload(
+                actorId,
+                actorType,
+                actorRoles,
+                "REGISTRATION_FORM",
+                formId.toString(),
+                "Registration form " + stepKey.toLowerCase(Locale.ROOT).replace('_', ' '),
+                now,
+                extractChangedFields(beforeJson, afterJson),
+                beforeJson,
+                afterJson,
+                normalizedType.toUpperCase(Locale.ROOT).replace('.', '_'),
+                null,
+                null,
+                extraWhat);
+        trackerEventClient.emitProcessHop(
+                orgId,
+                TrackerEventClient.formHopIdempotencyKey(formId, stepKey, UUID.randomUUID().toString()),
+                TrackerEventClient.PROCESS_FORM_LIFECYCLE,
+                formId.toString(),
+                null,
+                null,
+                stepKey,
+                action,
+                status,
+                actorId,
+                null,
+                now,
+                payload);
+    }
+
+    private String mapFormLifecycleStepKey(String normalizedType) {
+        return switch (normalizedType) {
+            case "form.created" -> "CREATED";
+            case "form.draft_saved", "form.basics_updated", "form.version_stamped" -> "DRAFT_SAVED";
+            case "form.published" -> "PUBLISHED";
+            case "form.archived", "form.closed" -> "ARCHIVED";
+            default -> null;
+        };
+    }
+
     private String mapLifecycleStepKey(String normalizedType) {
         return switch (normalizedType) {
+            case "draft.saved" -> "DRAFT_SAVED";
             case "submission.submitted" -> "SUBMITTED";
             case "registration.edited" -> "EDITED";
             case "registration.swapped" -> "OPTION_SWAPPED";

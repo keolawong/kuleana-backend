@@ -32,6 +32,7 @@ import java.util.concurrent.Executors;
 @Service
 public class TrackerEventClient {
 
+    public static final String PROCESS_FORM_LIFECYCLE = "FORM_LIFECYCLE";
     public static final String PROCESS_REGISTRATION_LIFECYCLE = "REGISTRATION_LIFECYCLE";
     public static final String INGEST_EVENTS_PATH = "/api/internal/ingest/events";
     public static final String INGEST_AUDIT_PATH = "/api/internal/ingest/audit";
@@ -103,6 +104,25 @@ public class TrackerEventClient {
             String handoffTo,
             OffsetDateTime occurredAt,
             JsonNode payload) {
+        emitProcessHop(orgId, idempotencyKey, processDefCode, externalId,
+                null, null,
+                stepKey, action, status, ownerId, handoffTo, occurredAt, payload);
+    }
+
+    public void emitProcessHop(
+            UUID orgId,
+            String idempotencyKey,
+            String processDefCode,
+            String externalId,
+            String parentProcessDefCode,
+            String parentExternalId,
+            String stepKey,
+            String action,
+            String status,
+            String ownerId,
+            String handoffTo,
+            OffsetDateTime occurredAt,
+            JsonNode payload) {
         if (!shouldEmit(orgId, idempotencyKey, processDefCode)) {
             return;
         }
@@ -112,6 +132,12 @@ public class TrackerEventClient {
             body.put("processDefCode", processDefCode);
             if (externalId != null && !externalId.isBlank()) {
                 body.put("externalId", externalId);
+            }
+            if (parentProcessDefCode != null && !parentProcessDefCode.isBlank()) {
+                body.put("parentProcessDefCode", parentProcessDefCode);
+            }
+            if (parentExternalId != null && !parentExternalId.isBlank()) {
+                body.put("parentExternalId", parentExternalId);
             }
             if (stepKey != null && !stepKey.isBlank()) {
                 body.put("stepKey", stepKey);
@@ -325,6 +351,11 @@ public class TrackerEventClient {
                 || lower.contains("phone")
                 || lower.contains("signature")
                 || lower.contains("guardian");
+    }
+
+    public static String formHopIdempotencyKey(UUID formId, String stepKey, String discriminator) {
+        String disc = (discriminator != null && !discriminator.isBlank()) ? discriminator : UUID.randomUUID().toString();
+        return "intake:form:" + formId + ":" + stepKey + ":" + disc;
     }
 
     public static String registrationHopIdempotencyKey(UUID submissionId, String stepKey, String discriminator) {

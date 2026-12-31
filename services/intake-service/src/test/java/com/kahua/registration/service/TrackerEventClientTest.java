@@ -82,6 +82,8 @@ class TrackerEventClientTest {
                 .andExpect(header("X-Org-Id", orgId.toString()))
                 .andExpect(content().contentType(MediaType.APPLICATION_JSON))
                 .andExpect(content().string(containsString("REGISTRATION_LIFECYCLE")))
+                .andExpect(content().string(containsString("\"parentProcessDefCode\":\"FORM_LIFECYCLE\"")))
+                .andExpect(content().string(containsString("\"parentExternalId\":\"form-parent-1\"")))
                 .andExpect(content().string(containsString("abc123sha256")))
                 .andExpect(content().string(containsString(formVersionId.toString())))
                 .andRespond(withSuccess("{\"acceptedCount\":1}", MediaType.APPLICATION_JSON));
@@ -91,6 +93,8 @@ class TrackerEventClientTest {
                 idempotencyKey,
                 TrackerEventClient.PROCESS_REGISTRATION_LIFECYCLE,
                 submissionId.toString(),
+                TrackerEventClient.PROCESS_FORM_LIFECYCLE,
+                "form-parent-1",
                 "SUBMITTED",
                 "START",
                 "SUBMITTED",
@@ -217,7 +221,7 @@ class TrackerEventClientTest {
     }
 
     @Test
-    void intakeTrackingServiceRoutesPolicyEventsAndSkipsDrafts() {
+    void intakeTrackingServiceRoutesFormAndRegistrationLifecycleIncludingDrafts() {
         RegistrationFormRepository formRepo = mock(RegistrationFormRepository.class);
         RegistrationSubmissionRepository subRepo = mock(RegistrationSubmissionRepository.class);
         TrackerEventClient spyClient = spy(new TrackerEventClient(RestClient.builder(), objectMapper, Runnable::run));
@@ -230,19 +234,44 @@ class TrackerEventClientTest {
         UUID versionId = UUID.randomUUID();
         UUID subId = UUID.randomUUID();
 
-        // Drafts MUST be skipped
+        // Drafts are NOW emitted as zero-PII lifecycle hops (FORM_LIFECYCLE + REGISTRATION_LIFECYCLE)
+        trackingService.recordAdminEvent(orgId, formId, versionId, "form.created", "FORM", formId.toString(),
+                null, null, null);
+        trackingService.recordAdminEvent(orgId, formId, versionId, "form.draft_saved", "FORM", formId.toString(),
+                null, null, null);
         trackingService.recordServerEvent(orgId, formId, versionId, subId,
                 TrackingCategory.SUBMISSION_LIFECYCLE, "draft.saved", "SUBMISSION", subId.toString(),
                 "user-1", "REGISTRANT", null, null, null);
-        trackingService.recordAdminEvent(orgId, formId, versionId, "form.draft_saved", "FORM", formId.toString(),
-                null, null, null);
-        verify(spyClient, never()).emitProcessHop(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
-        verify(spyClient, never()).emitAuditEvent(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
 
-        // Policy-approved audit events
+        verify(spyClient).emitProcessHop(
+                eq(orgId), any(), eq(TrackerEventClient.PROCESS_FORM_LIFECYCLE), eq(formId.toString()),
+                isNull(), isNull(), eq("CREATED"), eq("START"), isNull(), any(), isNull(), any(), any());
+        verify(spyClient).emitProcessHop(
+                eq(orgId), any(), eq(TrackerEventClient.PROCESS_FORM_LIFECYCLE), eq(formId.toString()),
+                isNull(), isNull(), eq("DRAFT_SAVED"), eq("ADVANCE"), isNull(), any(), isNull(), any(), any());
+        verify(spyClient).emitProcessHop(
+                eq(orgId), any(), eq(TrackerEventClient.PROCESS_REGISTRATION_LIFECYCLE), eq(subId.toString()),
+                eq(TrackerEventClient.PROCESS_FORM_LIFECYCLE), eq(formId.toString()),
+                eq("DRAFT_SAVED"), eq("START"), isNull(), eq("user-1"), isNull(), any(), any());
+
+        // Policy-approved audit events + FORM_LIFECYCLE hops
         trackingService.recordAdminEvent(orgId, formId, versionId, "form.published", "FORM", formId.toString(), null, null, null);
         trackingService.recordAdminEvent(orgId, formId, null, "agreement.created", "AGREEMENT", "agr-1", null, null, null);
         trackingService.recordAdminEvent(orgId, formId, versionId, "fee.created", "FEE", "fee-1", null, null, null);
+        trackingService.recordAdminEvent(orgId, formId, versionId, "form.archived", "FORM", formId.toString(), null, null, null);
+
+        verify(spyClient).emitProcessHop(
+                eq(orgId), any(), eq(TrackerEventClient.PROCESS_FORM_LIFECYCLE), eq(formId.toString()),
+                isNull(), isNull(), eq("PUBLISHED"), eq("ADVANCE"), isNull(), any(), isNull(), any(), any());
+        verify(spyClient).emitProcessHop(
+                eq(orgId), any(), eq(TrackerEventClient.PROCESS_FORM_LIFECYCLE), eq(formId.toString()),
+                isNull(), isNull(), eq("AGREEMENT_UPDATED"), eq("ADVANCE"), isNull(), any(), isNull(), any(), any());
+        verify(spyClient).emitProcessHop(
+                eq(orgId), any(), eq(TrackerEventClient.PROCESS_FORM_LIFECYCLE), eq(formId.toString()),
+                isNull(), isNull(), eq("PRICING_UPDATED"), eq("ADVANCE"), isNull(), any(), isNull(), any(), any());
+        verify(spyClient).emitProcessHop(
+                eq(orgId), any(), eq(TrackerEventClient.PROCESS_FORM_LIFECYCLE), eq(formId.toString()),
+                isNull(), isNull(), eq("ARCHIVED"), eq("COMPLETE"), eq("COMPLETED"), any(), isNull(), any(), any());
 
         verify(spyClient).emitAuditEvent(eq(orgId), any(), eq("FORM_PUBLISHED"), eq("REGISTRATION_FORM"), eq(formId.toString()),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
@@ -251,7 +280,7 @@ class TrackerEventClientTest {
         verify(spyClient).emitAuditEvent(eq(orgId), any(), eq("PRICING_CONFIG_SAVED"), eq("FORM_PRICING"), eq(formId.toString()),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
 
-        // Policy-approved lifecycle hops
+        // Policy-approved lifecycle hops linked under FORM_LIFECYCLE
         ObjectNode submitMeta = objectMapper.createObjectNode();
         submitMeta.put("esignSha256", "deadbeef");
         submitMeta.put("formVersionId", versionId.toString());
@@ -265,6 +294,8 @@ class TrackerEventClientTest {
                 any(),
                 eq(TrackerEventClient.PROCESS_REGISTRATION_LIFECYCLE),
                 eq(subId.toString()),
+                eq(TrackerEventClient.PROCESS_FORM_LIFECYCLE),
+                eq(formId.toString()),
                 eq("SUBMITTED"),
                 eq("START"),
                 any(),
