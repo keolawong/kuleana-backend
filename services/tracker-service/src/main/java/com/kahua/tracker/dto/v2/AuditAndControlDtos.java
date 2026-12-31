@@ -170,12 +170,45 @@ public final class AuditAndControlDtos {
             String ownerId,
             String handoffTo,
             OffsetDateTime occurredAt,
-            JsonNode payload
+            JsonNode payload,
+            String parentProcessDefCode,
+            String parentExternalId
     ) {}
 
     public record IngestAcceptedResponse(
             UUID batchId,
             int acceptedCount,
             String status
+    ) {}
+
+    public record AuditIngestRequest(
+            String idempotencyKey,
+            @NotBlank String action,
+            @NotBlank String entityType,
+            @NotBlank String entityId,
+            String actorId,
+            String actorType,
+            List<String> actorRoles,
+            UUID processId,
+            UUID rootProcessId,
+            UUID parentProcessId,
+            UUID hopId,
+            String correlationId,
+            String requestId,
+            String reasonCode,
+            UUID controlId,
+            String outcome,
+            JsonNode before,
+            JsonNode after
+    ) {}
+
+    public record AuditIngestResponse(
+            UUID id,
+            UUID orgId,
+            String action,
+            String entityType,
+            String entityId,
+            String outcome,
+            OffsetDateTime occurredAt
     ) {}
 }

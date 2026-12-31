@@ -18,6 +18,9 @@ public interface ProcessInstanceRepository extends JpaRepository<ProcessInstance
 
     Optional<ProcessInstance> findByOrgIdAndIdempotencyKey(UUID orgId, String idempotencyKey);
 
+    Optional<ProcessInstance> findFirstByOrgIdAndProcessDefIdAndExternalIdOrderByCreatedAtDesc(
+            UUID orgId, UUID processDefId, String externalId);
+
     List<ProcessInstance> findByOrgIdAndParentProcessId(UUID orgId, UUID parentProcessId);
 
     List<ProcessInstance> findByOrgIdAndRootProcessIdOrderByDepthAscCreatedAtAsc(UUID orgId, UUID rootProcessId);

@@ -1,5 +1,7 @@
 package com.kahua.tracker.controller.v2;
 
+import com.kahua.tracker.dto.v2.AuditAndControlDtos.AuditIngestRequest;
+import com.kahua.tracker.dto.v2.AuditAndControlDtos.AuditIngestResponse;
 import com.kahua.tracker.dto.v2.AuditAndControlDtos.BulkIngestRequest;
 import com.kahua.tracker.dto.v2.AuditAndControlDtos.IngestAcceptedResponse;
 import com.kahua.tracker.dto.v2.AuditAndControlDtos.IngestEventItem;
@@ -50,5 +52,17 @@ public class IngestV2Controller {
         UUID orgId = accessService.requireOrgId();
         return ResponseEntity.accepted().body(
                 batchIngestService.ingestBatch(orgId, accessService.getActorId(auth), request.events()));
+    }
+
+    @PostMapping("/audit")
+    @RequiresAccess(app = SubApp.TRACKER, minTier = AccessTier.OPERATOR)
+    public ResponseEntity<AuditIngestResponse> ingestAudit(
+            @Valid @RequestBody AuditIngestRequest request,
+            Authentication auth
+    ) {
+        accessService.requirePermission(auth, TrackerPermission.INGEST_WRITE);
+        UUID orgId = accessService.requireOrgId();
+        return ResponseEntity.accepted().body(
+                batchIngestService.ingestAudit(orgId, accessService.getActorId(auth), "USER", List.of(), request));
     }
 }

@@ -31,7 +31,7 @@ class InternalTaskControllerTest {
     @InjectMocks
     private InternalTaskController internalTaskController;
 
-    private static final String TEST_API_KEY = "test-secret-key";
+    private static final String TEST_API_KEY = "test-secret-key-1234";
 
     @BeforeEach
     void setUp() {

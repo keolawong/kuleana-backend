@@ -90,6 +90,7 @@ security:
 
 tracker:
   audit:
+    ip-hmac-key: ${AUDIT_IP_HMAC_KEY:}
     seal-interval-ms: ${AUDIT_SEAL_INTERVAL_MS:5000}
     nightly-verify-cron: ${AUDIT_NIGHTLY_VERIFY_CRON:0 0 2 * * *}
     sealer:
