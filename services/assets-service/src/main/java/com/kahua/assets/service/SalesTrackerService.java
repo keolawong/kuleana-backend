@@ -11,6 +11,7 @@ import com.kahua.assets.repository.ShiftRepository;
 import com.kahua.assets.repository.ShiftSalesRepository;
 import com.kahua.assets.repository.ShiftWorkerRepository;
 import com.kahua.assets.security.AssetTenantUtil;
+import com.kahua.assets.tracker.AssetTrackerEmitter;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -30,6 +31,7 @@ public class SalesTrackerService {
     private final ShiftSalesRepository shiftSalesRepository;
     private final ShiftWorkerRepository shiftWorkerRepository;
     private final ShiftRepository shiftRepository;
+    private final AssetTrackerEmitter assetTrackerEmitter;
 
     private void verifyShiftAccess(UUID shiftId) {
         if (shiftId != null) {
@@ -76,6 +78,10 @@ public class SalesTrackerService {
         }
 
         ShiftSales saved = shiftSalesRepository.save(entity);
+        if (assetTrackerEmitter != null) {
+            UUID orgId = AssetTenantUtil.resolveOrgId(shift.getOperation(), shift, null);
+            assetTrackerEmitter.auditSalesTrackerUploaded(orgId, shiftId, saved.getShiftSalesId(), saved.getTotalSales());
+        }
         return toDto(saved);
     }
 
@@ -128,6 +134,12 @@ public class SalesTrackerService {
         verifyShiftAccess(shiftId);
         shiftSalesRepository.deleteByShift_ShiftId(shiftId);
         shiftSalesRepository.flush();
+        if (assetTrackerEmitter != null) {
+            UUID orgId = shiftRepository.findById(shiftId)
+                    .map(s -> AssetTenantUtil.resolveOrgId(s.getOperation(), s, null))
+                    .orElse(null);
+            assetTrackerEmitter.auditSalesTrackerReset(orgId, shiftId);
+        }
     }
 
     @Transactional

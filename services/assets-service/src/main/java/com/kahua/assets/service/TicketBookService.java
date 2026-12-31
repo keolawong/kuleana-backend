@@ -19,6 +19,8 @@ import com.kahua.assets.repository.TicketBookSpecification;
 import com.kahua.assets.repository.PersonRepository;
 import com.kahua.assets.repository.PersonStickerRepository;
 import com.kahua.assets.security.AssetTenantUtil;
+import com.kahua.assets.tracker.AssetTrackerEmitter;
+import com.kahua.assets.tracker.TrackerEventDtos.IngestEventItem;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.jpa.domain.Specification;
@@ -41,6 +43,7 @@ public class TicketBookService {
     private final GateRepository gateRepository;
     private final PersonRepository personRepository;
     private final PersonStickerRepository personStickerRepository;
+    private final AssetTrackerEmitter assetTrackerEmitter;
 
     private Person resolvePerson(UUID personOrStickerId) {
         if (personOrStickerId == null) {
@@ -94,6 +97,9 @@ public class TicketBookService {
 
         TicketBook saved = ticketBookRepository.save(ticketBook);
         saveTicketBookHistory(saved);
+        if (assetTrackerEmitter != null) {
+            assetTrackerEmitter.emitTicketBookCreated(saved);
+        }
         return saved;
     }
 
@@ -183,6 +189,9 @@ public class TicketBookService {
 
         List<TicketBook> savedBooks = ticketBookRepository.saveAll(ticketBooks);
         savedBooks.forEach(this::saveTicketBookHistory);
+        if (assetTrackerEmitter != null) {
+            assetTrackerEmitter.emitTicketBooksCreatedBulk(savedBooks);
+        }
         return savedBooks;
     }
 
@@ -191,6 +200,8 @@ public class TicketBookService {
         AssetTenantUtil.requireAuthentication();
         String currentUser = AssetTenantUtil.resolveCurrentUsername();
         List<TicketBook> result = new java.util.ArrayList<>();
+        List<IngestEventItem> splitEvents = new java.util.ArrayList<>();
+        UUID splitOrgId = null;
 
         for (UUID ticketBookId : ticketBookIds) {
             TicketBook oldTicketBook = ticketBookRepository.findById(ticketBookId)
@@ -203,6 +214,7 @@ public class TicketBookService {
                 continue;
             }
 
+            Integer oldEndNum = oldTicketBook.getEndNum();
             TicketBook newTicketBook = new TicketBook();
             newTicketBook.setScanCode(oldTicketBook.getScanCode());
             newTicketBook.setStartNum(oldTicketBook.getNextTicket());
@@ -224,7 +236,18 @@ public class TicketBookService {
             saveTicketBookHistory(oldTicketBook);
             saveTicketBookHistory(savedNew);
 
+            if (assetTrackerEmitter != null) {
+                if (splitOrgId == null) {
+                    splitOrgId = AssetTenantUtil.resolveOrgId(oldTicketBook.getOperation(), oldTicketBook.getShift(), oldTicketBook.getGate());
+                }
+                splitEvents.add(assetTrackerEmitter.buildTicketBookSplitParentItem(oldTicketBook, oldEndNum, savedNew, UUID.randomUUID().toString()));
+                splitEvents.add(assetTrackerEmitter.buildTicketBookCreatedItem(savedNew));
+            }
+
             result.add(savedNew);
+        }
+        if (assetTrackerEmitter != null && !splitEvents.isEmpty()) {
+            assetTrackerEmitter.emitTicketBookSplitBulk(splitEvents, splitOrgId);
         }
         return result;
     }
@@ -234,6 +257,16 @@ public class TicketBookService {
         TicketBook ticketBook = ticketBookRepository.findById(ticketBookId)
                 .orElseThrow(() -> new EntityNotFoundException("TicketBook not found with id: " + ticketBookId));
         AssetTenantUtil.requireTicketBookAccess(ticketBook);
+        String beforeStatus = ticketBook.getStatus();
+        Map<String, Object> beforeSnapshot = new LinkedHashMap<>();
+        beforeSnapshot.put("status", beforeStatus);
+        beforeSnapshot.put("scanCode", ticketBook.getScanCode());
+        beforeSnapshot.put("startNum", ticketBook.getStartNum());
+        beforeSnapshot.put("endNum", ticketBook.getEndNum());
+        beforeSnapshot.put("nextTicket", ticketBook.getNextTicket());
+        if (ticketBook.getGate() != null) beforeSnapshot.put("gateId", ticketBook.getGate().getGateId());
+        if (ticketBook.getShift() != null) beforeSnapshot.put("shiftId", ticketBook.getShift().getShiftId());
+        if (ticketBook.getPerson() != null) beforeSnapshot.put("personId", ticketBook.getPerson().getPersonId());
 
         if (dto.isDirty("scanCode")) ticketBook.setScanCode(dto.getScanCode());
         if (dto.isDirty("startNum")) {
@@ -314,7 +347,33 @@ public class TicketBookService {
 
         cascadeSplitTicketBookChanges(saved, dto, currentUser);
 
+        if (assetTrackerEmitter != null) {
+            List<String> changedFields = collectTicketBookDirtyFields(dto);
+            Map<String, Object> afterSnapshot = new LinkedHashMap<>();
+            afterSnapshot.put("status", saved.getStatus());
+            afterSnapshot.put("scanCode", saved.getScanCode());
+            afterSnapshot.put("startNum", saved.getStartNum());
+            afterSnapshot.put("endNum", saved.getEndNum());
+            afterSnapshot.put("nextTicket", saved.getNextTicket());
+            if (saved.getGate() != null) afterSnapshot.put("gateId", saved.getGate().getGateId());
+            if (saved.getShift() != null) afterSnapshot.put("shiftId", saved.getShift().getShiftId());
+            if (saved.getPerson() != null) afterSnapshot.put("personId", saved.getPerson().getPersonId());
+            assetTrackerEmitter.emitTicketBookUpdated(saved, beforeStatus, changedFields, beforeSnapshot, afterSnapshot, UUID.randomUUID().toString());
+        }
+
         return saved;
+    }
+
+    private List<String> collectTicketBookDirtyFields(TicketBookPatchDto dto) {
+        List<String> dirty = new ArrayList<>();
+        for (String field : List.of("scanCode", "startNum", "endNum", "nextTicket", "isReusable",
+                "status", "deviceId", "parentTicketBookId", "processId",
+                "operationId", "shiftId", "gateId", "personStickerId")) {
+            if (dto.isDirty(field)) {
+                dirty.add(field);
+            }
+        }
+        return dirty;
     }
 
     private void validateSplitCascade(TicketBook ticketBook, TicketBookPatchDto dto) {
@@ -347,10 +406,19 @@ public class TicketBookService {
                 if (parent.getStartNum() != null && newParentEndNum < parent.getStartNum()) {
                     throw new IllegalArgumentException("Adjusted start number would cause parent ticket book end number (" + newParentEndNum + ") to be less than its start number (" + parent.getStartNum() + ").");
                 }
+                Integer oldParentEnd = parent.getEndNum();
                 parent.setEndNum(newParentEndNum);
                 parent.setUpdatedBy(currentUser);
                 ticketBookRepository.save(parent);
                 saveTicketBookHistory(parent);
+                if (assetTrackerEmitter != null) {
+                    assetTrackerEmitter.emitTicketBookCascadeEdited(
+                            parent,
+                            List.of("endNum"),
+                            oldParentEnd != null ? Map.of("endNum", oldParentEnd) : Map.of(),
+                            Map.of("endNum", newParentEndNum),
+                            UUID.randomUUID().toString());
+                }
             }
         }
 
@@ -361,10 +429,19 @@ public class TicketBookService {
                 if (child.getEndNum() != null && newChildStartNum > child.getEndNum()) {
                     throw new IllegalArgumentException("Adjusted end number would cause child split ticket book start number (" + newChildStartNum + ") to exceed its end number (" + child.getEndNum() + ").");
                 }
+                Integer oldChildStart = child.getStartNum();
                 child.setStartNum(newChildStartNum);
                 child.setUpdatedBy(currentUser);
                 ticketBookRepository.save(child);
                 saveTicketBookHistory(child);
+                if (assetTrackerEmitter != null) {
+                    assetTrackerEmitter.emitTicketBookCascadeEdited(
+                            child,
+                            List.of("startNum"),
+                            oldChildStart != null ? Map.of("startNum", oldChildStart) : Map.of(),
+                            Map.of("startNum", newChildStartNum),
+                            UUID.randomUUID().toString());
+                }
             }
         }
 
@@ -394,10 +471,19 @@ public class TicketBookService {
             TicketBook node = queue.poll();
             if (visited.add(node.getTicketBookId())) {
                 if (!node.getTicketBookId().equals(current.getTicketBookId())) {
+                    String oldScanCode = node.getScanCode();
                     node.setScanCode(newScanCode);
                     node.setUpdatedBy(currentUser);
                     ticketBookRepository.save(node);
                     saveTicketBookHistory(node);
+                    if (assetTrackerEmitter != null) {
+                        assetTrackerEmitter.emitTicketBookCascadeEdited(
+                                node,
+                                List.of("scanCode"),
+                                oldScanCode != null ? Map.of("scanCode", oldScanCode) : Map.of(),
+                                Map.of("scanCode", newScanCode),
+                                UUID.randomUUID().toString());
+                    }
                 }
                 List<TicketBook> children = ticketBookRepository.findByParentTicketBookId(node.getTicketBookId());
                 queue.addAll(children);

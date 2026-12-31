@@ -9,6 +9,7 @@ import com.kahua.assets.repository.GatePresetQuotaRepository;
 import com.kahua.assets.repository.GateRepository;
 import com.kahua.assets.repository.OperationRepository;
 import com.kahua.assets.repository.OperationSpecification;
+import com.kahua.assets.tracker.AssetTrackerEmitter;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.jpa.domain.Specification;
@@ -18,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -30,6 +32,7 @@ public class OperationService {
     private final OperationRepository operationRepository;
     private final GateRepository gateRepository;
     private final GatePresetQuotaRepository gatePresetQuotaRepository;
+    private final AssetTrackerEmitter assetTrackerEmitter;
 
     @Transactional
     public Operation createOperation(OperationDto dto) {
@@ -65,6 +68,10 @@ public class OperationService {
 
         if (dto.getTemplateOperationId() != null) {
             cloneGatesAndQuotas(dto.getTemplateOperationId(), savedOperation);
+        }
+
+        if (assetTrackerEmitter != null) {
+            assetTrackerEmitter.auditOperationConfigChanged(savedOperation, "CREATE", List.of("name", "orgId", "isActive"));
         }
 
         return savedOperation;
@@ -135,7 +142,17 @@ public class OperationService {
         String currentUser = "System";
         operation.setUpdatedBy(currentUser);
 
-        return operationRepository.save(operation);
+        Operation saved = operationRepository.save(operation);
+        if (assetTrackerEmitter != null) {
+            List<String> changedFields = new ArrayList<>();
+            for (String field : List.of("orgId", "name", "startDate", "endDate", "locationName", "isActive", "ticketPrice", "ccFee", "ccFeeType")) {
+                if (dto.isDirty(field)) {
+                    changedFields.add(field);
+                }
+            }
+            assetTrackerEmitter.auditOperationConfigChanged(saved, "UPDATE", changedFields);
+        }
+        return saved;
     }
 
     @Transactional(readOnly = true)

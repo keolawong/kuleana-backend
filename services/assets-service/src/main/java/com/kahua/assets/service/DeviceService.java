@@ -8,6 +8,7 @@ import com.kahua.assets.repository.CreditReportRepository;
 import com.kahua.assets.repository.DeviceRepository;
 import com.kahua.assets.repository.DeviceSpecification;
 import com.kahua.assets.repository.TicketBookRepository;
+import com.kahua.assets.tracker.AssetTrackerEmitter;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Sort;
@@ -15,6 +16,7 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -28,6 +30,7 @@ public class DeviceService {
     private final CashBankRepository cashBankRepository;
     private final TicketBookRepository ticketBookRepository;
     private final CreditReportRepository creditReportRepository;
+    private final AssetTrackerEmitter assetTrackerEmitter;
 
     @Transactional
     public Device createDevice(DeviceDto dto) {
@@ -56,7 +59,11 @@ public class DeviceService {
         device.setIsActive(dto.getIsActive() != null ? dto.getIsActive() : true);
         device.setCreatedBy(dto.getCreatedBy() != null ? dto.getCreatedBy() : "System");
 
-        return deviceRepository.save(device);
+        Device saved = deviceRepository.save(device);
+        if (assetTrackerEmitter != null) {
+            assetTrackerEmitter.emitDeviceRegistered(saved);
+        }
+        return saved;
     }
 
     @Transactional
@@ -105,7 +112,11 @@ public class DeviceService {
             devicesToSave.add(device);
         }
 
-        return deviceRepository.saveAll(devicesToSave);
+        List<Device> saved = deviceRepository.saveAll(devicesToSave);
+        if (assetTrackerEmitter != null) {
+            assetTrackerEmitter.emitDevicesRegisteredBulk(saved);
+        }
+        return saved;
     }
 
     @Transactional
@@ -154,7 +165,17 @@ public class DeviceService {
 
         device.setUpdatedBy("System");
 
-        return deviceRepository.save(device);
+        Device saved = deviceRepository.save(device);
+        if (assetTrackerEmitter != null) {
+            List<String> changedFields = new ArrayList<>();
+            for (String field : List.of("deviceId", "deviceNumber", "isActive", "orgId")) {
+                if (patch.isDirty(field)) {
+                    changedFields.add(field);
+                }
+            }
+            assetTrackerEmitter.emitDeviceUpdated(saved, deviceIdChanged, oldDeviceId, changedFields, UUID.randomUUID().toString());
+        }
+        return saved;
     }
 
     @Transactional(readOnly = true)
@@ -189,5 +210,8 @@ public class DeviceService {
         Device device = deviceRepository.findById(id)
                 .orElseThrow(() -> new EntityNotFoundException("Device not found with id: " + id));
         deviceRepository.delete(device);
+        if (assetTrackerEmitter != null) {
+            assetTrackerEmitter.emitDeviceDecommissioned(device, UUID.randomUUID().toString());
+        }
     }
 }

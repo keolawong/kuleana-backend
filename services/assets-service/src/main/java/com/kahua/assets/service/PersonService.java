@@ -10,6 +10,7 @@ import com.kahua.assets.repository.GateRepository;
 import com.kahua.assets.repository.PersonRepository;
 import com.kahua.assets.repository.PersonSpecification;
 import com.kahua.assets.repository.ShiftRepository;
+import com.kahua.assets.tracker.AssetTrackerEmitter;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.jpa.domain.Specification;
@@ -32,6 +33,7 @@ public class PersonService {
     private final ShiftRepository shiftRepository;
     private final GateRepository gateRepository;
     private final com.kahua.assets.repository.PersonStickerRepository personStickerRepository;
+    private final AssetTrackerEmitter assetTrackerEmitter;
 
     @Transactional
     public Person createPerson(PersonDto dto) {
@@ -50,11 +52,17 @@ public class PersonService {
     @Transactional
     public List<Person> bulkCreatePersons(List<PersonBulkDto> dtos) {
         List<Person> createdPersons = new ArrayList<>();
+        int stickerCount = 0;
+        UUID batchOrgId = null;
+        UUID batchShiftId = null;
         String currentUser = "System";
 
         for (PersonBulkDto dto : dtos) {
             Person person = new Person();
             person.setOrgId(dto.getOrgId() != null ? dto.getOrgId() : DEFAULT_ORG_ID);
+            if (batchOrgId == null) {
+                batchOrgId = person.getOrgId();
+            }
             applyNormalizedNames(person, dto.getFirstName(), dto.getLastName());
             person.setNotes(dto.getNotes());
             person.setExternalId(dto.getExternalId());
@@ -72,6 +80,9 @@ public class PersonService {
                 shift = shiftRepository.findById(dto.getShiftId())
                         .orElseThrow(() -> new EntityNotFoundException("Shift not found with id: " + dto.getShiftId()));
                 person.setShift(shift);
+                if (batchShiftId == null) {
+                    batchShiftId = shift.getShiftId();
+                }
             }
             Gate gate = null;
             if (dto.getGateId() != null) {
@@ -97,12 +108,20 @@ public class PersonService {
                         sticker.setGate(gate);
                         sticker.setCreatedBy(currentUser);
                         personStickerRepository.save(sticker);
+                        stickerCount++;
                     } else if (gate != null && (sticker.getGate() == null || !gate.getGateId().equals(sticker.getGate().getGateId()))) {
                         sticker.setGate(gate);
                         sticker.setUpdatedBy(currentUser);
                         personStickerRepository.save(sticker);
+                        stickerCount++;
                     }
                 }
+            }
+        }
+        if (assetTrackerEmitter != null && !createdPersons.isEmpty()) {
+            assetTrackerEmitter.auditBulkPersonUpload(batchOrgId, batchShiftId, createdPersons.size());
+            if (stickerCount > 0) {
+                assetTrackerEmitter.auditBulkStickerUpload(batchOrgId, batchShiftId, stickerCount);
             }
         }
         return createdPersons;

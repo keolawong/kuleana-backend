@@ -16,6 +16,7 @@ import com.kahua.assets.repository.PersonStickerRepository;
 import com.kahua.assets.repository.ShiftGateRequirementRepository;
 import com.kahua.assets.repository.ShiftRepository;
 import com.kahua.assets.security.AssetTenantUtil;
+import com.kahua.assets.tracker.AssetTrackerEmitter;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -50,6 +51,7 @@ public class GateAssignmentService {
     private final GateRepository gateRepository;
     private final PersonService personService;
     private final PersonStickerRepository personStickerRepository;
+    private final AssetTrackerEmitter assetTrackerEmitter;
     private final GatePresetQuotaRepository gatePresetQuotaRepository;
 
     private static final Pattern NAME_WHITELIST = Pattern.compile("^[A-Za-z\\s\\-\\'.]+$");
@@ -569,6 +571,11 @@ public class GateAssignmentService {
             savedWorkers.add(personRepository.save(person));
         }
 
+        if (assetTrackerEmitter != null && !savedWorkers.isEmpty()) {
+            UUID orgId = AssetTenantUtil.resolveOrgId(shift.getOperation(), shift, null);
+            assetTrackerEmitter.auditBulkPersonUpload(orgId, shiftId, savedWorkers.size());
+        }
+
         return savedWorkers;
     }
 
@@ -808,6 +815,11 @@ public class GateAssignmentService {
         allocateAbsorptionLevel(unassignedWorkers, quotaMap, orgGatePrefMap);
 
         personRepository.saveAll(activeWorkers);
+        if (assetTrackerEmitter != null) {
+            int assignedCount = (int) activeWorkers.stream().filter(p -> p.getGate() != null).count();
+            UUID orgId = AssetTenantUtil.resolveOrgId(shift.getOperation(), shift, null);
+            assetTrackerEmitter.auditSmartGateAllocation(orgId, shiftId, assignedCount, activeWorkers.size());
+        }
         return activeWorkers;
     }
 
@@ -1298,6 +1310,10 @@ public class GateAssignmentService {
         List<PersonStickerDto> result = new ArrayList<>();
         for (Person seller : sellers) {
             result.add(createOrGetSellerSticker(shiftId, seller.getPersonId(), seller.getGate() != null ? seller.getGate().getGateId() : null));
+        }
+        if (assetTrackerEmitter != null && !result.isEmpty()) {
+            UUID orgId = AssetTenantUtil.resolveOrgId(shift.getOperation(), shift, null);
+            assetTrackerEmitter.auditBulkStickerUpload(orgId, shiftId, result.size());
         }
         return result;
     }

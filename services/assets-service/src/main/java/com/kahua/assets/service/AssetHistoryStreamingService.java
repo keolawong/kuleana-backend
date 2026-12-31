@@ -280,53 +280,17 @@ public class AssetHistoryStreamingService {
         emitter.send(SseEmitter.event()
                 .name(StreamEvent.ASSET_DISCOVERED)
                 .data(discoveredData));
-                
-        List<com.kahua.assets.entity.TicketBookHistory> histories = ticketBookHistoryRepository.findByTicketBookIdOrderByCreatedAtAsc(asset.getTicketBookId());
-        List<Map<String, Object>> historyActions = buildTicketBookActionsFromHistory(asset, histories);
 
         List<Object> timeline = null;
         boolean trackerAvailable = true;
 
         try {
             timeline = trackerClient.getTimeline(asset.getTicketBookId().toString(), token);
-            if (timeline != null && !timeline.isEmpty()) {
-                Map<UUID, com.kahua.assets.entity.TicketBookHistory> historyByProcessId = new java.util.HashMap<>();
-                Map<String, com.kahua.assets.entity.TicketBookHistory> historyByStatus = new java.util.HashMap<>();
-                for (com.kahua.assets.entity.TicketBookHistory h : histories) {
-                    if (h.getProcessId() != null) {
-                        historyByProcessId.putIfAbsent(h.getProcessId(), h);
-                    }
-                    if (h.getStatus() != null) {
-                        historyByStatus.putIfAbsent(h.getStatus(), h);
-                    }
-                }
-
-                for (Object obj : timeline) {
-                    if (obj instanceof Map) {
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> eventMap = (Map<String, Object>) obj;
-                        enrichTicketBookEventMap(eventMap, historyByProcessId, historyByStatus, asset);
-
-                        Object actionsObj = eventMap.get("actions");
-                        List<Object> actionsList = actionsObj instanceof List ? (List<Object>) actionsObj : new java.util.ArrayList<>();
-                        List<Map<String, Object>> mergedActions = mergeTicketBookActions(actionsList, historyActions, historyByProcessId, historyByStatus, asset);
-                        eventMap.put("actions", mergedActions);
-                    }
-                }
-            } else {
-                timeline = createSyntheticTicketBookTimeline(discoveredData, asset, historyActions);
-            }
         } catch (RuntimeException e) {
             trackerAvailable = false;
-            timeline = createSyntheticTicketBookTimeline(discoveredData, asset, historyActions);
         }
 
         if (!trackerAvailable) {
-            Map<String, Object> fallbackData = new java.util.HashMap<>(discoveredData);
-            fallbackData.put("events", timeline);
-            emitter.send(SseEmitter.event()
-                    .name(StreamEvent.TIMELINE_LOADED)
-                    .data(fallbackData));
             emitter.send(SseEmitter.event()
                     .name(StreamEvent.TIMELINE_UNAVAILABLE)
                     .data(Map.of(
@@ -337,7 +301,7 @@ public class AssetHistoryStreamingService {
                     )));
         } else {
             Map<String, Object> loadedData = new java.util.HashMap<>(discoveredData);
-            loadedData.put("events", timeline);
+            loadedData.put("events", timeline != null ? timeline : List.of());
             emitter.send(SseEmitter.event()
                     .name(StreamEvent.TIMELINE_LOADED)
                     .data(loadedData));
@@ -392,53 +356,17 @@ public class AssetHistoryStreamingService {
         emitter.send(SseEmitter.event()
                 .name(StreamEvent.ASSET_DISCOVERED)
                 .data(discoveredData));
-                
-        List<com.kahua.assets.entity.CashBankHistory> histories = cashBankHistoryRepository.findByCashBankIdOrderByCreatedAtAsc(asset.getCashBankId());
-        List<Map<String, Object>> historyActions = buildCashBankActionsFromHistory(asset, histories);
 
         List<Object> timeline = null;
         boolean trackerAvailable = true;
 
         try {
             timeline = trackerClient.getTimeline(asset.getCashBankId().toString(), token);
-            if (timeline != null && !timeline.isEmpty()) {
-                Map<UUID, com.kahua.assets.entity.CashBankHistory> historyByProcessId = new java.util.HashMap<>();
-                Map<String, com.kahua.assets.entity.CashBankHistory> historyByStatus = new java.util.HashMap<>();
-                for (com.kahua.assets.entity.CashBankHistory h : histories) {
-                    if (h.getProcessId() != null) {
-                        historyByProcessId.putIfAbsent(h.getProcessId(), h);
-                    }
-                    if (h.getStatus() != null) {
-                        historyByStatus.putIfAbsent(h.getStatus(), h);
-                    }
-                }
-
-                for (Object obj : timeline) {
-                    if (obj instanceof Map) {
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> eventMap = (Map<String, Object>) obj;
-                        enrichCashBankEventMap(eventMap, historyByProcessId, historyByStatus, asset);
-
-                        Object actionsObj = eventMap.get("actions");
-                        List<Object> actionsList = actionsObj instanceof List ? (List<Object>) actionsObj : new java.util.ArrayList<>();
-                        List<Map<String, Object>> mergedActions = mergeCashBankActions(actionsList, historyActions, historyByProcessId, historyByStatus, asset);
-                        eventMap.put("actions", mergedActions);
-                    }
-                }
-            } else {
-                timeline = createSyntheticCashBankTimeline(discoveredData, asset, historyActions);
-            }
         } catch (RuntimeException e) {
             trackerAvailable = false;
-            timeline = createSyntheticCashBankTimeline(discoveredData, asset, historyActions);
         }
 
         if (!trackerAvailable) {
-            Map<String, Object> fallbackData = new java.util.HashMap<>(discoveredData);
-            fallbackData.put("events", timeline);
-            emitter.send(SseEmitter.event()
-                    .name(StreamEvent.TIMELINE_LOADED)
-                    .data(fallbackData));
             emitter.send(SseEmitter.event()
                     .name(StreamEvent.TIMELINE_UNAVAILABLE)
                     .data(Map.of(
@@ -449,7 +377,7 @@ public class AssetHistoryStreamingService {
                     )));
         } else {
             Map<String, Object> loadedData = new java.util.HashMap<>(discoveredData);
-            loadedData.put("events", timeline);
+            loadedData.put("events", timeline != null ? timeline : List.of());
             emitter.send(SseEmitter.event()
                     .name(StreamEvent.TIMELINE_LOADED)
                     .data(loadedData));

@@ -80,4 +80,7 @@ security:
 
 kahua:
   tracker:
-    base-url: ${TRACKER_BASE_URL:http://localhost:8080/api}
+    base-url: ${TRACKER_BASE_URL:http://tracker-service:8082}
+    ingest-enabled: ${TRACKER_INGEST_ENABLED:true}
+    connect-timeout-ms: ${TRACKER_CONNECT_TIMEOUT_MS:2000}
+    read-timeout-ms: ${TRACKER_READ_TIMEOUT_MS:5000}

@@ -11,6 +11,7 @@ import com.kahua.assets.repository.GateCaptainSpecification;
 import com.kahua.assets.repository.GateRepository;
 import com.kahua.assets.repository.OperationRepository;
 import com.kahua.assets.repository.ShiftRepository;
+import com.kahua.assets.tracker.AssetTrackerEmitter;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.jpa.domain.Specification;
@@ -29,6 +30,7 @@ public class GateCaptainService {
     private final GateRepository gateRepository;
     private final OperationRepository operationRepository;
     private final ShiftRepository shiftRepository;
+    private final AssetTrackerEmitter assetTrackerEmitter;
 
     @Transactional
     public GateCaptain createGateCaptain(GateCaptainDto dto) {
@@ -50,7 +52,11 @@ public class GateCaptainService {
         String currentUser = "System";
         gateCaptain.setCreatedBy(currentUser);
 
-        return gateCaptainRepository.save(gateCaptain);
+        GateCaptain saved = gateCaptainRepository.save(gateCaptain);
+        if (assetTrackerEmitter != null) {
+            assetTrackerEmitter.auditCaptainAssigned(saved, "CREATE");
+        }
+        return saved;
     }
 
     @Transactional
@@ -92,7 +98,11 @@ public class GateCaptainService {
         String currentUser = "System";
         gateCaptain.setUpdatedBy(currentUser);
 
-        return gateCaptainRepository.save(gateCaptain);
+        GateCaptain saved = gateCaptainRepository.save(gateCaptain);
+        if (assetTrackerEmitter != null) {
+            assetTrackerEmitter.auditCaptainAssigned(saved, "UPDATE");
+        }
+        return saved;
     }
 
     @Transactional(readOnly = true)

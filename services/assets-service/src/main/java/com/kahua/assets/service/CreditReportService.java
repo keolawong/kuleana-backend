@@ -17,6 +17,7 @@ import com.kahua.assets.repository.OperationRepository;
 import com.kahua.assets.repository.ShiftRepository;
 import com.kahua.assets.repository.PersonRepository;
 import com.kahua.assets.repository.PersonStickerRepository;
+import com.kahua.assets.tracker.AssetTrackerEmitter;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.jpa.domain.Specification;
@@ -25,7 +26,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -39,6 +43,7 @@ public class CreditReportService {
     private final GateRepository gateRepository;
     private final PersonRepository personRepository;
     private final PersonStickerRepository personStickerRepository;
+    private final AssetTrackerEmitter assetTrackerEmitter;
 
     private Person resolvePerson(UUID personOrStickerId) {
         if (personOrStickerId == null) {
@@ -81,6 +86,9 @@ public class CreditReportService {
 
         CreditReport saved = creditReportRepository.save(creditReport);
         saveCreditReportHistory(saved);
+        if (assetTrackerEmitter != null) {
+            assetTrackerEmitter.emitCreditReportSubmitted(saved);
+        }
         return saved;
     }
 
@@ -88,6 +96,9 @@ public class CreditReportService {
     public CreditReport updateCreditReport(UUID creditReportId, CreditReportPatchDto dto) {
         CreditReport creditReport = creditReportRepository.findById(creditReportId)
                 .orElseThrow(() -> new EntityNotFoundException("CreditReport not found with id: " + creditReportId));
+        Map<String, Object> beforeSnapshot = new LinkedHashMap<>();
+        beforeSnapshot.put("totalAmount", creditReport.getTotalAmount());
+        if (creditReport.getDeviceId() != null) beforeSnapshot.put("deviceId", creditReport.getDeviceId());
 
         if (dto.isDirty("totalAmount")) creditReport.setTotalAmount(dto.getTotalAmount());
         if (dto.isDirty("deviceId")) creditReport.setDeviceId(dto.getDeviceId());
@@ -133,6 +144,18 @@ public class CreditReportService {
 
         CreditReport saved = creditReportRepository.save(creditReport);
         saveCreditReportHistory(saved);
+        if (assetTrackerEmitter != null) {
+            List<String> changedFields = new ArrayList<>();
+            for (String field : List.of("totalAmount", "deviceId", "processId", "operationId", "shiftId", "gateId", "personStickerId")) {
+                if (dto.isDirty(field)) {
+                    changedFields.add(field);
+                }
+            }
+            Map<String, Object> afterSnapshot = new LinkedHashMap<>();
+            afterSnapshot.put("totalAmount", saved.getTotalAmount());
+            if (saved.getDeviceId() != null) afterSnapshot.put("deviceId", saved.getDeviceId());
+            assetTrackerEmitter.emitCreditReportUpdated(saved, changedFields, beforeSnapshot, afterSnapshot, UUID.randomUUID().toString());
+        }
         return saved;
     }
 

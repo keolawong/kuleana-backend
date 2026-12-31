@@ -178,13 +178,13 @@ class AssetHistoryStreamingServiceTest {
         h4.setNextTicket(1);
         h4.setStatus("Returned Unused");
 
-        when(ticketBookHistoryRepository.findByTicketBookIdOrderByCreatedAtAsc(TEST_UUID)).thenReturn(List.of(h1, h2, h3, h4));
         when(trackerClient.getTimeline(TEST_UUID.toString(), TEST_TOKEN)).thenThrow(new RuntimeException("Tracker unreachable"));
 
         service.streamHistory(TEST_UUID, "Ticket Book", TEST_TOKEN, emitter);
 
-        // Should emit ASSET_DISCOVERED, TIMELINE_LOADED, TIMELINE_UNAVAILABLE, STREAM_COMPLETE
-        verify(emitter, atLeast(4)).send(any(SseEmitter.SseEventBuilder.class));
+        // Local fallback synthesis retired: emits ASSET_DISCOVERED, TIMELINE_UNAVAILABLE, STREAM_COMPLETE (3 events)
+        verify(emitter, times(3)).send(any(SseEmitter.SseEventBuilder.class));
+        verify(ticketBookHistoryRepository, never()).findByTicketBookIdOrderByCreatedAtAsc(any());
         verify(emitter).complete();
     }
 
@@ -246,13 +246,13 @@ class AssetHistoryStreamingServiceTest {
         h4.setStatus("Returned Unused");
 
         when(cashBankRepository.findById(cbId)).thenReturn(Optional.of(mockCb));
-        when(cashBankHistoryRepository.findByCashBankIdOrderByCreatedAtAsc(cbId)).thenReturn(List.of(h1, h2, h3, h4));
         when(trackerClient.getTimeline(cbId.toString(), TEST_TOKEN)).thenThrow(new RuntimeException("Tracker unreachable"));
 
         service.streamHistory(cbId, "Cash Bank", TEST_TOKEN, emitter);
 
-        // Should emit ASSET_DISCOVERED, TIMELINE_LOADED, TIMELINE_UNAVAILABLE, STREAM_COMPLETE
-        verify(emitter, atLeast(4)).send(any(SseEmitter.SseEventBuilder.class));
+        // Local fallback synthesis retired: emits ASSET_DISCOVERED, TIMELINE_UNAVAILABLE, STREAM_COMPLETE (3 events)
+        verify(emitter, times(3)).send(any(SseEmitter.SseEventBuilder.class));
+        verify(cashBankHistoryRepository, never()).findByCashBankIdOrderByCreatedAtAsc(any());
         verify(emitter).complete();
     }
 

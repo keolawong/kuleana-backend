@@ -7,6 +7,7 @@ import com.kahua.assets.entity.Operation;
 import com.kahua.assets.repository.GateRepository;
 import com.kahua.assets.repository.GateSpecification;
 import com.kahua.assets.repository.OperationRepository;
+import com.kahua.assets.tracker.AssetTrackerEmitter;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.jpa.domain.Specification;
@@ -14,6 +15,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -23,6 +25,7 @@ public class GateService {
 
     private final GateRepository gateRepository;
     private final OperationRepository operationRepository;
+    private final AssetTrackerEmitter assetTrackerEmitter;
 
     @Transactional
     public Gate createGate(GateDto dto) {
@@ -58,7 +61,11 @@ public class GateService {
         String currentUser = "System";
         gate.setCreatedBy(currentUser);
 
-        return gateRepository.save(gate);
+        Gate saved = gateRepository.save(gate);
+        if (assetTrackerEmitter != null) {
+            assetTrackerEmitter.auditGateConfigChanged(saved, "CREATE", List.of("operationId", "name", "isActive"));
+        }
+        return saved;
     }
 
     @Transactional
@@ -93,7 +100,18 @@ public class GateService {
         String currentUser = "System";
         gate.setUpdatedBy(currentUser);
 
-        return gateRepository.save(gate);
+        Gate saved = gateRepository.save(gate);
+        if (assetTrackerEmitter != null) {
+            List<String> changedFields = new ArrayList<>();
+            for (String field : List.of("operationId", "name", "isActive", "cashBanksRequiredForBusy",
+                    "cashBanksRequiredForModerate", "cashBanksRequiredForLite", "displayOrder")) {
+                if (dto.isDirty(field)) {
+                    changedFields.add(field);
+                }
+            }
+            assetTrackerEmitter.auditGateConfigChanged(saved, "UPDATE", changedFields);
+        }
+        return saved;
     }
 
     @Transactional(readOnly = true)

@@ -18,6 +18,7 @@ import com.kahua.assets.repository.ShiftRepository;
 import com.kahua.assets.repository.PersonRepository;
 import com.kahua.assets.repository.PersonStickerRepository;
 import com.kahua.assets.security.AssetTenantUtil;
+import com.kahua.assets.tracker.AssetTrackerEmitter;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.jpa.domain.Specification;
@@ -41,6 +42,7 @@ public class CashBankService {
     private final GateRepository gateRepository;
     private final PersonRepository personRepository;
     private final PersonStickerRepository personStickerRepository;
+    private final AssetTrackerEmitter assetTrackerEmitter;
 
     private Person resolvePerson(UUID personOrStickerId) {
         if (personOrStickerId == null) {
@@ -99,6 +101,9 @@ public class CashBankService {
 
         CashBank saved = cashBankRepository.save(cashBank);
         saveCashBankHistory(saved);
+        if (assetTrackerEmitter != null) {
+            assetTrackerEmitter.emitCashBankCreated(saved);
+        }
         return saved;
     }
 
@@ -191,6 +196,9 @@ public class CashBankService {
 
         List<CashBank> savedBanks = cashBankRepository.saveAll(cashBanks);
         savedBanks.forEach(this::saveCashBankHistory);
+        if (assetTrackerEmitter != null) {
+            assetTrackerEmitter.emitCashBanksCreatedBulk(savedBanks);
+        }
         return savedBanks;
     }
 
@@ -199,6 +207,14 @@ public class CashBankService {
         CashBank cashBank = cashBankRepository.findById(cashBankId)
                 .orElseThrow(() -> new EntityNotFoundException("CashBank not found with id: " + cashBankId));
         AssetTenantUtil.requireCashBankAccess(cashBank);
+        String beforeStatus = cashBank.getStatus();
+        Map<String, Object> beforeSnapshot = new LinkedHashMap<>();
+        beforeSnapshot.put("status", beforeStatus);
+        beforeSnapshot.put("startingAmount", cashBank.getStartingAmount());
+        beforeSnapshot.put("officialCount", cashBank.getOfficialCount());
+        if (cashBank.getGate() != null) beforeSnapshot.put("gateId", cashBank.getGate().getGateId());
+        if (cashBank.getShift() != null) beforeSnapshot.put("shiftId", cashBank.getShift().getShiftId());
+        if (cashBank.getPerson() != null) beforeSnapshot.put("personId", cashBank.getPerson().getPersonId());
 
         if (dto.isDirty("bankName") || dto.isDirty("startingAmount")) {
             if (cashBank.getStatus() != null && cashBank.getStatus().equalsIgnoreCase("ASSIGNED")) {
@@ -283,7 +299,30 @@ public class CashBankService {
 
         CashBank saved = cashBankRepository.save(cashBank);
         saveCashBankHistory(saved);
+        if (assetTrackerEmitter != null) {
+            List<String> changedFields = collectCashBankDirtyFields(dto);
+            Map<String, Object> afterSnapshot = new LinkedHashMap<>();
+            afterSnapshot.put("status", saved.getStatus());
+            afterSnapshot.put("startingAmount", saved.getStartingAmount());
+            afterSnapshot.put("officialCount", saved.getOfficialCount());
+            if (saved.getGate() != null) afterSnapshot.put("gateId", saved.getGate().getGateId());
+            if (saved.getShift() != null) afterSnapshot.put("shiftId", saved.getShift().getShiftId());
+            if (saved.getPerson() != null) afterSnapshot.put("personId", saved.getPerson().getPersonId());
+            assetTrackerEmitter.emitCashBankUpdated(saved, beforeStatus, changedFields, beforeSnapshot, afterSnapshot, UUID.randomUUID().toString());
+        }
         return saved;
+    }
+
+    private List<String> collectCashBankDirtyFields(CashBankPatchDto dto) {
+        List<String> dirty = new ArrayList<>();
+        for (String field : List.of("bankName", "startingAmount", "officialCount", "count100s", "count50s",
+                "count20s", "count10s", "count5s", "count1s", "count1cs", "status", "deviceId",
+                "parentCashBankId", "processId", "operationId", "shiftId", "gateId", "personStickerId")) {
+            if (dto.isDirty(field)) {
+                dirty.add(field);
+            }
+        }
+        return dirty;
     }
 
     @Transactional(readOnly = true)
