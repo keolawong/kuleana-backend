@@ -32,3 +32,7 @@ security:
   internal:
     service-key: test-internal-key
   internal-task-api-key: test-internal-key
+
+kahua:
+  tracker:
+    enabled: false

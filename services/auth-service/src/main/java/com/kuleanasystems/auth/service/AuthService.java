@@ -11,6 +11,7 @@ import com.kuleanasystems.auth.repository.OrganizationRepository;
 import com.kuleanasystems.auth.repository.RefreshTokenRepository;
 import com.kuleanasystems.auth.repository.UserAccessGroupRepository;
 import com.kuleanasystems.auth.repository.UserRepository;
+import com.kuleanasystems.auth.tracker.AuthTrackerEmitter;
 import com.kuleanasystems.security.context.OrgContext;
 import com.kuleanasystems.security.jwt.JwtTokenProvider;
 import com.kuleanasystems.security.jwt.TokenClaims;
@@ -65,6 +66,7 @@ public class AuthService {
     private final EffectiveAccessService effectiveAccessService;
     private final CaptchaVerificationService captchaVerificationService;
     private final AuditLogService auditLogService;
+    private final AuthTrackerEmitter trackerEmitter;
     private final JwtTokenProvider jwtTokenProvider;
     private final PasswordEncoder passwordEncoder;
 
@@ -145,18 +147,20 @@ public class AuthService {
 
         Organization org = resolveRegistrationOrg(request.organizationSlug());
         UUID orgId = org != null ? org.getId() : null;
+        List<UUID> initialGroupIds = new ArrayList<>();
         if (org != null) {
             UUID finalUserId = user.getId();
             Optional<AccessGroup> defaultGroup = accessGroupRepository.findByOrgIdAndSlugIgnoreCase(org.getId(), "members")
                     .or(() -> accessGroupRepository.findByOrgIdAndSlugIgnoreCase(org.getId(), "viewers"))
                     .or(() -> accessGroupRepository.findByOrgIdAndSlugIgnoreCase(org.getId(), "users"));
-            defaultGroup.filter(g -> Boolean.TRUE.equals(g.getIsActive())).ifPresent(g ->
-                    userAccessGroupRepository.save(UserAccessGroup.builder()
-                            .userId(finalUserId)
-                            .groupId(g.getId())
-                            .assignedBy(finalUserId)
-                            .build())
-            );
+            defaultGroup.filter(g -> Boolean.TRUE.equals(g.getIsActive())).ifPresent(g -> {
+                userAccessGroupRepository.save(UserAccessGroup.builder()
+                        .userId(finalUserId)
+                        .groupId(g.getId())
+                        .assignedBy(finalUserId)
+                        .build());
+                initialGroupIds.add(g.getId());
+            });
         }
 
         auditLogService.record(
@@ -164,6 +168,7 @@ public class AuthService {
                 null, orgId, "USER", user.getId(),
                 false, null, null, null, httpReq
         );
+        trackerEmitter.emitUserCreated(orgId, user.getId(), user.getId(), false, initialGroupIds, "SELF_REGISTER");
 
         return new AuthDtos.RegisterResponse(
                 user.getId(),
@@ -205,14 +210,22 @@ public class AuthService {
         if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
             int attempts = (user.getFailedLoginAttempts() != null ? user.getFailedLoginAttempts() : 0) + 1;
             user.setFailedLoginAttempts(attempts);
+            boolean newlyLocked = false;
+            int lockoutRound = user.getLockoutRound() != null ? user.getLockoutRound() : 0;
             if (attempts >= MAX_FAILED_ATTEMPTS) {
+                lockoutRound += 1;
                 user.setAccountLockedUntil(OffsetDateTime.now(ZoneOffset.UTC).plus(LOCKOUT_DURATION));
-                user.setLockoutRound((user.getLockoutRound() != null ? user.getLockoutRound() : 0) + 1);
+                user.setLockoutRound(lockoutRound);
+                newlyLocked = true;
             }
             userRepository.save(user);
+            if (newlyLocked) {
+                trackerEmitter.emitAccountLocked(null, user.getId(), attempts, lockoutRound);
+            }
             throw new BadCredentialsException("Invalid username or password.");
         }
 
+        boolean wasLocked = user.getAccountLockedUntil() != null;
         user.setFailedLoginAttempts(0);
         user.setAccountLockedUntil(null);
         userRepository.save(user);
@@ -241,6 +254,10 @@ public class AuthService {
 
         AuthDtos.SessionResponse session = mintSession(user, activeOrgId, false, null, httpResp);
 
+        if (wasLocked) {
+            trackerEmitter.emitAccountUnlocked(activeOrgId, user.getId(), null);
+        }
+
         auditLogService.record(
                 user.getId(), user.getUsername(), "LOGIN",
                 null, activeOrgId, "USER", user.getId(),
@@ -265,18 +282,23 @@ public class AuthService {
 
         // M1: Reuse detection — if a previously rotated/revoked token is replayed, revoke the whole family
         if (token.getRevokedAt() != null) {
+            int revokedCount = 0;
             if (token.getTokenFamilyId() != null) {
-                refreshTokenRepository.findByTokenFamilyIdAndRevokedAtIsNull(token.getTokenFamilyId())
-                        .forEach(active -> {
-                            active.setRevokedAt(now);
-                            refreshTokenRepository.save(active);
-                        });
+                List<RefreshToken> activeSiblings =
+                        refreshTokenRepository.findByTokenFamilyIdAndRevokedAtIsNull(token.getTokenFamilyId());
+                for (RefreshToken active : activeSiblings) {
+                    active.setRevokedAt(now);
+                    refreshTokenRepository.save(active);
+                    revokedCount++;
+                }
             }
             auditLogService.record(
                     token.getUserId(), "unknown", "REFRESH_TOKEN_REUSE_DETECTED",
                     token.getActiveOrgId(), token.getActiveOrgId(), "REFRESH_TOKEN", token.getId(),
                     false, "Rotated refresh token replayed; family revoked", null, null, httpReq
             );
+            trackerEmitter.emitTokenReuseRevocation(
+                    token.getActiveOrgId(), token.getUserId(), token.getId(), token.getTokenFamilyId(), revokedCount);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Refresh token reuse detected; session revoked.");
         }
 
@@ -410,6 +432,11 @@ public class AuthService {
                 ctx.activeOrgId(), targetOrgId, "ORGANIZATION", targetOrgId,
                 superAdmin, actAsReason, null, null, httpReq
         );
+        if (actAs) {
+            trackerEmitter.emitActAsStarted(targetOrgId, user.getId());
+        } else if (ctx.actAs()) {
+            trackerEmitter.emitActAsEnded(ctx.activeOrgId(), user.getId());
+        }
 
         return session;
     }
@@ -435,6 +462,10 @@ public class AuthService {
                 ctx.activeOrgId(), null, "PLATFORM", null,
                 true, null, null, null, httpReq
         );
+        if (ctx.actAs()) {
+            trackerEmitter.emitActAsEnded(ctx.activeOrgId(), user.getId());
+        }
+        trackerEmitter.emitPlatformModeChanged(ctx.activeOrgId(), user.getId(), "PLATFORM");
 
         return session;
     }

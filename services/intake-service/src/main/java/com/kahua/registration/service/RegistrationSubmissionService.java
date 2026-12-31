@@ -315,11 +315,17 @@ public class RegistrationSubmissionService {
 
         writeAuditLog(saved.getOrgId(), saved.getId(), saved.getAccountUserId(), "SUBMIT", null, objectMapper.valueToTree(toPublicDto(saved)));
         enqueueOutbox(saved, "SUBMISSION_CONFIRMED");
+        String esignSha256 = computeEsignSha256(saved.getId());
+        Map<String, Object> submitMeta = new LinkedHashMap<>();
+        submitMeta.put("formVersionId", saved.getFormVersion().getId().toString());
+        if (esignSha256 != null) {
+            submitMeta.put("esignSha256", esignSha256);
+        }
         trackingService.recordServerEvent(
                 saved.getOrgId(), saved.getForm().getId(), saved.getFormVersion().getId(), saved.getId(),
                 TrackingCategory.SUBMISSION_LIFECYCLE, "submission.submitted",
                 "SUBMISSION", saved.getId().toString(), saved.getAccountUserId(), "REGISTRANT",
-                null, null, null);
+                null, null, objectMapper.valueToTree(submitMeta));
 
         return toPublicDto(saved);
     }
@@ -396,11 +402,25 @@ public class RegistrationSubmissionService {
         if (saved.getStatus() != SubmissionStatus.DRAFT) {
             writeAuditLog(saved.getOrgId(), saved.getId(), currentUserId, "UPDATE", before, objectMapper.valueToTree(toPublicDto(saved)));
             enqueueOutbox(saved, "SUBMISSION_UPDATED");
+            List<String> changedFields = new ArrayList<>();
+            if (req.getParticipantProfile() != null) {
+                changedFields.add("participantProfile");
+            }
+            if (req.getAnswers() != null && req.getAnswers().isObject()) {
+                req.getAnswers().propertyNames().stream()
+                        .filter(k -> k != null && !TrackerEventClient.isPiiKey(k))
+                        .forEach(changedFields::add);
+            }
+            if (req.getSignedAgreements() != null && !req.getSignedAgreements().isEmpty()) {
+                changedFields.add("signedAgreements");
+            }
+            Map<String, Object> editDiff = new LinkedHashMap<>();
+            editDiff.put("changedFields", changedFields);
             trackingService.recordServerEvent(
                     saved.getOrgId(), saved.getForm().getId(), saved.getFormVersion().getId(), saved.getId(),
                     TrackingCategory.SUBMISSION_LIFECYCLE, "registration.edited",
                     "SUBMISSION", saved.getId().toString(), currentUserId, "REGISTRANT",
-                    null, null, null);
+                    null, objectMapper.valueToTree(editDiff), null);
         }
 
         return toPublicDto(saved);
@@ -572,14 +592,17 @@ public class RegistrationSubmissionService {
 
         JsonNode before = objectMapper.valueToTree(toAdminDto(submission));
         SubmissionStatus previousStatus = submission.getStatus();
+        PaymentStatus previousPaymentStatus = submission.getPaymentStatus();
         boolean adminFieldsChanged = false;
         boolean statusChanged = false;
+        boolean paymentStatusChanged = false;
         if (req.getAdminFieldsJson() != null) {
             submission.setAdminFieldsJson(req.getAdminFieldsJson());
             adminFieldsChanged = true;
         }
-        if (req.getPaymentStatus() != null) {
+        if (req.getPaymentStatus() != null && req.getPaymentStatus() != previousPaymentStatus) {
             submission.setPaymentStatus(req.getPaymentStatus());
+            paymentStatusChanged = true;
         }
         if (req.getStatus() != null && req.getStatus() != previousStatus) {
             submission.setStatus(req.getStatus());
@@ -588,23 +611,48 @@ public class RegistrationSubmissionService {
         RegistrationSubmission saved = submissionRepository.save(submission);
         JsonNode after = objectMapper.valueToTree(toAdminDto(saved));
         writeAuditLog(orgId, saved.getId(), adminUserId, "ADMIN_PATCH", before, after);
-        if (statusChanged) {
+        if (statusChanged || paymentStatusChanged || adminFieldsChanged) {
+            Map<String, Object> beforeDiff = new LinkedHashMap<>();
+            Map<String, Object> afterDiff = new LinkedHashMap<>();
+            if (statusChanged) {
+                beforeDiff.put("status", previousStatus != null ? previousStatus.name() : "");
+                afterDiff.put("status", saved.getStatus() != null ? saved.getStatus().name() : "");
+            }
+            if (paymentStatusChanged) {
+                beforeDiff.put("paymentStatus", previousPaymentStatus != null ? previousPaymentStatus.name() : "");
+                afterDiff.put("paymentStatus", saved.getPaymentStatus() != null ? saved.getPaymentStatus().name() : "");
+            }
+            if (adminFieldsChanged) {
+                afterDiff.put("adminFieldsUpdated", true);
+            }
             trackingService.recordServerEvent(
                     orgId, saved.getForm().getId(), saved.getFormVersion().getId(), saved.getId(),
-                    TrackingCategory.STAFF_REVIEW, "submission.status_changed",
+                    TrackingCategory.STAFF_REVIEW,
+                    statusChanged ? "submission.status_changed" : "submission.admin_fields_updated",
                     "SUBMISSION", saved.getId().toString(), adminUserId, "ADMIN",
-                    objectMapper.valueToTree(Map.of("status", previousStatus != null ? previousStatus.name() : "")),
-                    objectMapper.valueToTree(Map.of("status", saved.getStatus() != null ? saved.getStatus().name() : "")),
+                    objectMapper.valueToTree(beforeDiff),
+                    objectMapper.valueToTree(afterDiff),
                     null);
         }
-        if (adminFieldsChanged) {
-            trackingService.recordServerEvent(
-                    orgId, saved.getForm().getId(), saved.getFormVersion().getId(), saved.getId(),
-                    TrackingCategory.STAFF_REVIEW, "submission.admin_fields_updated",
-                    "SUBMISSION", saved.getId().toString(), adminUserId, "ADMIN",
-                    before, after, null);
-        }
         return toAdminDto(saved);
+    }
+
+    private String computeEsignSha256(UUID submissionId) {
+        if (submissionId == null) {
+            return null;
+        }
+        List<String> hashes = signedAgreementRepository.findBySubmissionId(submissionId).stream()
+                .map(SignedAgreement::getSnapshotHash)
+                .filter(h -> h != null && !h.isBlank())
+                .sorted()
+                .toList();
+        if (hashes.isEmpty()) {
+            return null;
+        }
+        if (hashes.size() == 1) {
+            return hashes.get(0);
+        }
+        return esignAgreementService.sha256Hex(String.join("|", hashes));
     }
 
     private void enforceQuotasWithLock(

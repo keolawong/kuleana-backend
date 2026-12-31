@@ -3,6 +3,7 @@ package com.kuleanasystems.auth.service;
 import com.kuleanasystems.auth.dto.AccessDtos;
 import com.kuleanasystems.auth.entity.*;
 import com.kuleanasystems.auth.repository.*;
+import com.kuleanasystems.auth.tracker.AuthTrackerEmitter;
 import com.kuleanasystems.security.context.OrgContext;
 import com.kuleanasystems.security.model.AccessTier;
 import jakarta.servlet.http.HttpServletRequest;
@@ -31,6 +32,7 @@ public class SuperAccessService {
     private final UserRepository userRepo;
     private final UserTokenRevocationChecker tokenRevocationChecker;
     private final AuditLogService auditLogService;
+    private final AuthTrackerEmitter trackerEmitter;
 
     @Transactional(readOnly = true)
     public List<AccessDtos.OrganizationDetailResponse> listOrganizations() {
@@ -164,6 +166,8 @@ public class SuperAccessService {
         auditLogService.record(ctx.userId(), ctx.username(), "ORG_APPS_UPDATED",
                 orgId, orgId, "ORGANIZATION", orgId, true, null, null,
                 Map.of("enabledAppCodes", enabledSet), httpReq);
+        trackerEmitter.emitSubAppTierMatrixUpdated(orgId, ctx.userId(), orgId.toString(),
+                Map.of("enabledAppCodes", enabledSet.stream().sorted().toList()));
     }
 
     @Transactional(readOnly = true)
@@ -320,6 +324,8 @@ public class SuperAccessService {
         auditLogService.record(ctx.userId(), ctx.username(), "GLOBAL_GROUP_CREATE",
                 null, null, "GROUP", grp.getId(), true, null, null,
                 Map.of("slug", grp.getSlug(), "idpProvider", grp.getIdpProvider()), httpReq);
+        trackerEmitter.emitGroupAudit(null, ctx.userId(), "GROUP_CREATED", grp.getId(), null,
+                Map.of("idpProvider", grp.getIdpProvider(), "isActive", Boolean.TRUE.equals(grp.getIsActive()), "global", true));
 
         return new AccessDtos.GroupResponse(
                 grp.getId(), null, grp.getSlug(), grp.getDisplayName(), grp.getDescription(),
@@ -336,6 +342,8 @@ public class SuperAccessService {
         if (grp.getOrgId() != null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Not a global access group");
         }
+        boolean prevActive = Boolean.TRUE.equals(grp.getIsActive());
+        String prevIdp = grp.getIdpProvider();
         grp.setSlug(req.slug().trim().toLowerCase());
         grp.setDisplayName(req.displayName().trim());
         grp.setDescription(req.description());
@@ -349,6 +357,9 @@ public class SuperAccessService {
         auditLogService.record(ctx.userId(), ctx.username(), "GLOBAL_GROUP_UPDATE",
                 null, null, "GROUP", grp.getId(), true, null, null,
                 Map.of("slug", grp.getSlug(), "isActive", grp.getIsActive()), httpReq);
+        trackerEmitter.emitGroupAudit(null, ctx.userId(), "GROUP_UPDATED", grp.getId(),
+                Map.of("idpProvider", prevIdp != null ? prevIdp : "LOCAL", "isActive", prevActive, "global", true),
+                Map.of("idpProvider", grp.getIdpProvider(), "isActive", Boolean.TRUE.equals(grp.getIsActive()), "global", true));
 
         return new AccessDtos.GroupResponse(
                 grp.getId(), null, grp.getSlug(), grp.getDisplayName(), grp.getDescription(),
