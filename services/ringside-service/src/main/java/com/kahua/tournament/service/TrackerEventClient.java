@@ -37,6 +37,7 @@ public class TrackerEventClient {
     public static final String HEADER_ORG_ID = "X-Org-Id";
     public static final String SOURCE_SERVICE = "ringside-service";
 
+    public static final String PROC_TOURNAMENT = "TOURNAMENT_LIFECYCLE";
     public static final String PROC_DIVISION = "DIVISION_LIFECYCLE";
     public static final String PROC_BRACKET = "BRACKET_LIFECYCLE";
     public static final String PROC_MATCH = "MATCH_LIFECYCLE";
@@ -113,11 +114,89 @@ public class TrackerEventClient {
     }
 
     // -------------------------------------------------------------------------
-    // 1. DIVISION_LIFECYCLE (depth = 0, externalId = divisionId)
+    // 0. TOURNAMENT_LIFECYCLE (depth = 0, externalId = tournamentId)
+    // -------------------------------------------------------------------------
+
+    public void emitTournamentHop(
+        UUID orgId,
+        UUID tournamentId,
+        String stepKey,
+        String action,
+        String status,
+        String actorId,
+        String actorType,
+        List<String> actorRoles,
+        String reasonCode,
+        String summary,
+        String versionOrRef,
+        Map<String, Object> before,
+        Map<String, Object> after
+    ) {
+        if (orgId == null || tournamentId == null || stepKey == null || stepKey.isBlank()) {
+            return;
+        }
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        String extId = tournamentId.toString();
+        String disc = normalizeDiscriminator(versionOrRef, now);
+        String idempotencyKey = String.format("%s:tournament:%s:%s:%s", "ringside", extId, stepKey, disc);
+
+        ObjectNode payload = buildCanonicalPayload(
+            actorId, actorType, actorRoles,
+            "TOURNAMENT", extId, summary,
+            now, before, after,
+            reasonCode, null, versionOrRef
+        );
+
+        IngestEventItem item = new IngestEventItem(
+            idempotencyKey,
+            PROC_TOURNAMENT,
+            extId,
+            null,
+            null,
+            stepKey,
+            action != null ? action : "ADVANCE",
+            status,
+            sanitizeOpaqueId(actorId),
+            null,
+            now,
+            payload,
+            null,
+            null
+        );
+        postEvent(orgId, item);
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. DIVISION_LIFECYCLE (depth = 1 under TOURNAMENT_LIFECYCLE, or depth = 0 if tournamentId == null)
     // -------------------------------------------------------------------------
 
     public void emitDivisionHop(
         UUID orgId,
+        UUID divisionId,
+        String stepKey,
+        String action,
+        String status,
+        String actorId,
+        String actorType,
+        List<String> actorRoles,
+        String reasonCode,
+        String summary,
+        String versionOrRef,
+        Map<String, Object> before,
+        Map<String, Object> after
+    ) {
+        emitDivisionHop(
+            orgId, null, divisionId,
+            stepKey, action, status,
+            actorId, actorType, actorRoles,
+            reasonCode, summary, versionOrRef,
+            before, after
+        );
+    }
+
+    public void emitDivisionHop(
+        UUID orgId,
+        UUID tournamentId,
         UUID divisionId,
         String stepKey,
         String action,
@@ -136,6 +215,8 @@ public class TrackerEventClient {
         }
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
         String extId = divisionId.toString();
+        String parentCode = tournamentId != null ? PROC_TOURNAMENT : null;
+        String parentExtId = tournamentId != null ? tournamentId.toString() : null;
         String disc = normalizeDiscriminator(versionOrRef, now);
         String idempotencyKey = String.format("%s:division:%s:%s:%s", "ringside", extId, stepKey, disc);
 
@@ -143,7 +224,7 @@ public class TrackerEventClient {
             actorId, actorType, actorRoles,
             "DIVISION", extId, summary,
             now, before, after,
-            reasonCode, null, versionOrRef
+            reasonCode, null, parentExtId != null ? parentExtId : versionOrRef
         );
 
         IngestEventItem item = new IngestEventItem(
@@ -159,8 +240,8 @@ public class TrackerEventClient {
             null,
             now,
             payload,
-            null,
-            null
+            parentCode,
+            parentExtId
         );
         postEvent(orgId, item);
     }

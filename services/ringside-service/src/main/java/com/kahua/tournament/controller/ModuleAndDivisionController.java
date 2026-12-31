@@ -137,7 +137,7 @@ public class ModuleAndDivisionController {
         UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Division saved = divisionRepository.save(buildDivisionFromMap(orgId, body));
         trackerEventClient.emitDivisionHop(
-            orgId, saved.getId(), "CREATED", "START", "CREATED",
+            orgId, tournamentId, saved.getId(), "CREATED", "START", "CREATED",
             auth != null ? auth.getName() : null, "USER", List.of("ADMIN"),
             "DIVISION_CREATED", "Division created", "init:" + saved.getId(),
             null, Map.of("divisionId", saved.getId().toString(), "moduleId", saved.getModuleId().toString(), "tournamentId", tournamentId.toString())
@@ -168,7 +168,7 @@ public class ModuleAndDivisionController {
         List<Division> saved = divisionRepository.saveAll(toSave);
         for (Division div : saved) {
             trackerEventClient.emitDivisionHop(
-                orgId, div.getId(), "CREATED", "START", "CREATED",
+                orgId, tournamentId, div.getId(), "CREATED", "START", "CREATED",
                 auth != null ? auth.getName() : null, "USER", List.of("ADMIN"),
                 "DIVISION_CREATED", "Division created", "init:" + div.getId(),
                 null, Map.of("divisionId", div.getId().toString(), "moduleId", div.getModuleId().toString(), "tournamentId", tournamentId.toString())

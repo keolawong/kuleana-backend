@@ -122,7 +122,7 @@ public class BracketResultService {
             null, Map.of("bracketId", saved.getId().toString(), "placementCount", results.size(), "status", "COMPLETED")
         );
         trackerEventClient.emitDivisionHop(
-            orgId, divId, "COMPLETED", "COMPLETE", "COMPLETED",
+            orgId, saved.getTournamentId(), divId, "COMPLETED", "COMPLETE", "COMPLETED",
             null, "SYSTEM", List.of("SYSTEM"),
             "DIVISION_FINALIZED", "Division results finalized",
             "finalize:" + saved.getId(),
@@ -162,7 +162,7 @@ public class BracketResultService {
                     null, Map.of("bracketId", saved.getId().toString(), "status", "COMPLETED")
                 );
                 trackerEventClient.emitDivisionHop(
-                    orgId, divId, "COMPLETED", "COMPLETE", "COMPLETED",
+                    orgId, saved.getTournamentId() != null ? saved.getTournamentId() : tournamentId, divId, "COMPLETED", "COMPLETE", "COMPLETED",
                     null, "SYSTEM", List.of("SYSTEM"),
                     "AUTO_FINALIZED_UNCONTESTED", "Uncontested division finalized",
                     "auto-finalize:" + saved.getId(),

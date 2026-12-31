@@ -43,12 +43,32 @@ class TrackerEventClientTest {
     }
 
     @Test
-    void emitsDivisionBracketAndMatchThreeLevelHierarchy() {
+    void emitsTournamentDivisionBracketAndMatchFourLevelHierarchy() {
+        UUID tournamentId = UUID.randomUUID();
         UUID divisionId = UUID.randomUUID();
         UUID bracketId = UUID.randomUUID();
         UUID matchId = UUID.randomUUID();
 
-        // 1. DIVISION_LIFECYCLE (root)
+        // 0. TOURNAMENT_LIFECYCLE (root)
+        server.expect(requestTo("http://tracker.local:8082/api/internal/ingest/events"))
+            .andExpect(method(HttpMethod.POST))
+            .andExpect(header("X-Internal-Service-Key", "test-internal-service-key-1234"))
+            .andExpect(header("X-Org-Id", orgId.toString()))
+            .andExpect(jsonPath("$.processDefCode").value("TOURNAMENT_LIFECYCLE"))
+            .andExpect(jsonPath("$.externalId").value(tournamentId.toString()))
+            .andExpect(jsonPath("$.stepKey").value("CREATED"))
+            .andExpect(jsonPath("$.action").value("START"))
+            .andExpect(jsonPath("$.idempotencyKey").value("ringside:tournament:" + tournamentId + ":CREATED:init"))
+            .andExpect(jsonPath("$.parentProcessDefCode").doesNotExist())
+            .andExpect(jsonPath("$.payload.who.actorType").value("USER"))
+            .andExpect(jsonPath("$.payload.what.sourceService").value("ringside-service"))
+            .andExpect(jsonPath("$.payload.what.entityType").value("TOURNAMENT"))
+            .andExpect(jsonPath("$.payload.when.occurredAt").exists())
+            .andExpect(jsonPath("$.payload.delta.after.tournamentId").value(tournamentId.toString()))
+            .andExpect(jsonPath("$.payload.why.reasonCode").value("TOURNAMENT_CREATED"))
+            .andRespond(withStatus(HttpStatus.ACCEPTED).contentType(MediaType.APPLICATION_JSON).body("{}"));
+
+        // 1. DIVISION_LIFECYCLE (child of TOURNAMENT_LIFECYCLE)
         server.expect(requestTo("http://tracker.local:8082/api/internal/ingest/events"))
             .andExpect(method(HttpMethod.POST))
             .andExpect(header("X-Internal-Service-Key", "test-internal-service-key-1234"))
@@ -58,7 +78,8 @@ class TrackerEventClientTest {
             .andExpect(jsonPath("$.stepKey").value("CREATED"))
             .andExpect(jsonPath("$.action").value("START"))
             .andExpect(jsonPath("$.idempotencyKey").value("ringside:division:" + divisionId + ":CREATED:init"))
-            .andExpect(jsonPath("$.parentProcessDefCode").doesNotExist())
+            .andExpect(jsonPath("$.parentProcessDefCode").value("TOURNAMENT_LIFECYCLE"))
+            .andExpect(jsonPath("$.parentExternalId").value(tournamentId.toString()))
             .andExpect(jsonPath("$.payload.who.actorType").value("USER"))
             .andExpect(jsonPath("$.payload.what.sourceService").value("ringside-service"))
             .andExpect(jsonPath("$.payload.what.entityType").value("DIVISION"))
@@ -94,8 +115,14 @@ class TrackerEventClientTest {
             .andExpect(jsonPath("$.idempotencyKey").value("ringside:match:" + matchId + ":COMPLETED:win-1"))
             .andRespond(withStatus(HttpStatus.ACCEPTED).contentType(MediaType.APPLICATION_JSON).body("{}"));
 
+        client.emitTournamentHop(
+            orgId, tournamentId, "CREATED", "START", "PLANNING",
+            "user-123", "USER", List.of("ADMIN"),
+            "TOURNAMENT_CREATED", "Tournament created", "init",
+            null, Map.of("tournamentId", tournamentId.toString(), "status", "PLANNING")
+        );
         client.emitDivisionHop(
-            orgId, divisionId, "CREATED", "START", "CREATED",
+            orgId, tournamentId, divisionId, "CREATED", "START", "CREATED",
             "user-123", "USER", List.of("ADMIN"),
             "DIVISION_CREATED", "Division created", "init",
             null, Map.of("divisionId", divisionId.toString())
@@ -112,6 +139,71 @@ class TrackerEventClientTest {
             "system", "SYSTEM", List.of("SYSTEM"),
             "MATCH_COMPLETED", "Match outcome rollup", "win-1",
             null, Map.of("matchId", matchId.toString(), "status", "COMPLETED")
+        );
+
+        server.verify();
+    }
+
+    @Test
+    void emitsDivisionWithoutTournamentIdAsRoot() {
+        UUID divisionId = UUID.randomUUID();
+
+        server.expect(requestTo("http://tracker.local:8082/api/internal/ingest/events"))
+            .andExpect(method(HttpMethod.POST))
+            .andExpect(jsonPath("$.processDefCode").value("DIVISION_LIFECYCLE"))
+            .andExpect(jsonPath("$.externalId").value(divisionId.toString()))
+            .andExpect(jsonPath("$.parentProcessDefCode").doesNotExist())
+            .andExpect(jsonPath("$.parentExternalId").doesNotExist())
+            .andRespond(withStatus(HttpStatus.ACCEPTED).contentType(MediaType.APPLICATION_JSON).body("{}"));
+
+        client.emitDivisionHop(
+            orgId, divisionId, "CREATED", "START", "CREATED",
+            "user-123", "USER", List.of("ADMIN"),
+            "DIVISION_CREATED", "Division created", "init",
+            null, Map.of("divisionId", divisionId.toString())
+        );
+
+        server.verify();
+    }
+
+    @Test
+    void emitsTournamentLifecycleTransitionsWithoutPii() {
+        UUID tournamentId = UUID.randomUUID();
+
+        server.expect(requestTo("http://tracker.local:8082/api/internal/ingest/events"))
+            .andExpect(method(HttpMethod.POST))
+            .andExpect(jsonPath("$.processDefCode").value("TOURNAMENT_LIFECYCLE"))
+            .andExpect(jsonPath("$.externalId").value(tournamentId.toString()))
+            .andExpect(jsonPath("$.stepKey").value("STARTED"))
+            .andExpect(jsonPath("$.action").value("ADVANCE"))
+            .andExpect(jsonPath("$.payload.delta.before.status").value("PLANNING"))
+            .andExpect(jsonPath("$.payload.delta.after.status").value("IN_PROGRESS"))
+            .andExpect(content().string(not(containsString("admin@example.com"))))
+            .andRespond(withStatus(HttpStatus.ACCEPTED).contentType(MediaType.APPLICATION_JSON).body("{}"));
+
+        server.expect(requestTo("http://tracker.local:8082/api/internal/ingest/events"))
+            .andExpect(method(HttpMethod.POST))
+            .andExpect(jsonPath("$.processDefCode").value("TOURNAMENT_LIFECYCLE"))
+            .andExpect(jsonPath("$.externalId").value(tournamentId.toString()))
+            .andExpect(jsonPath("$.stepKey").value("COMPLETED"))
+            .andExpect(jsonPath("$.action").value("COMPLETE"))
+            .andExpect(jsonPath("$.payload.delta.before.status").value("IN_PROGRESS"))
+            .andExpect(jsonPath("$.payload.delta.after.status").value("COMPLETED"))
+            .andRespond(withStatus(HttpStatus.ACCEPTED).contentType(MediaType.APPLICATION_JSON).body("{}"));
+
+        client.emitTournamentHop(
+            orgId, tournamentId, "STARTED", "ADVANCE", "IN_PROGRESS",
+            "admin@example.com", "USER", List.of("ADMIN"),
+            "TOURNAMENT_STARTED", "Tournament started", "start-1",
+            Map.of("status", "PLANNING"),
+            Map.of("tournamentId", tournamentId.toString(), "status", "IN_PROGRESS", "email", "admin@example.com")
+        );
+        client.emitTournamentHop(
+            orgId, tournamentId, "COMPLETED", "COMPLETE", "COMPLETED",
+            "admin-1", "USER", List.of("ADMIN"),
+            "TOURNAMENT_COMPLETED", "Tournament completed", "complete-1",
+            Map.of("status", "IN_PROGRESS"),
+            Map.of("tournamentId", tournamentId.toString(), "status", "COMPLETED")
         );
 
         server.verify();

@@ -227,8 +227,9 @@ public class OperatorRingController {
         CompetitorEntry saved = competitorEntryRepository.save(entry);
         DivisionRun divRun = divisionRunRepository.findByIdAndOrgId(saved.getDivisionRunId(), orgId).orElse(null);
         UUID divId = divRun != null && divRun.getDivisionId() != null ? divRun.getDivisionId() : saved.getDivisionRunId();
+        UUID divTournamentId = divRun != null && divRun.getTournamentId() != null ? divRun.getTournamentId() : tournamentId;
         trackerEventClient.emitDivisionHop(
-            orgId, divId, "COMPETITOR_STATUS_OVERRIDDEN", "ADVANCE", divRun != null ? divRun.getStatus() : null,
+            orgId, divTournamentId, divId, "COMPETITOR_STATUS_OVERRIDDEN", "ADVANCE", divRun != null ? divRun.getStatus() : null,
             auth != null ? auth.getName() : null, "USER", List.of("OPERATOR"),
             "COMPETITOR_STATUS_OVERRIDE", "Competitor status overridden",
             "comp:" + saved.getId() + ":" + newStatus,
@@ -277,8 +278,9 @@ public class OperatorRingController {
         bracketService.ensureMatchesForDivisionRun(orgId, div.getId());
 
         UUID divId = div.getDivisionId() != null ? div.getDivisionId() : div.getId();
+        UUID divTournamentId = div.getTournamentId() != null ? div.getTournamentId() : tournamentId;
         trackerEventClient.emitDivisionHop(
-            orgId, divId, "STARTED_RULES_LOCKED", "ADVANCE", div.getStatus(),
+            orgId, divTournamentId, divId, "STARTED_RULES_LOCKED", "ADVANCE", div.getStatus(),
             auth != null ? auth.getName() : null, "USER", List.of("OPERATOR"),
             "DIVISION_STARTED", "Division started and rules locked",
             "start:" + div.getId() + ":" + (div.getRulesLockedAtUtc() != null ? div.getRulesLockedAtUtc().toEpochMilli() : div.getUpdatedAtUtc().toEpochMilli()),
