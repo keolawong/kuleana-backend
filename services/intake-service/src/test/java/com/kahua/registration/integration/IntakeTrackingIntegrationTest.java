@@ -188,55 +188,26 @@ class IntakeTrackingIntegrationTest {
                         .header("X-Org-Id", orgId.toString()))
                 .andExpect(status().isForbidden());
 
-        // 5. Admin reads activity and confirms PII was scrubbed + form.created auto-recorded
-        MvcResult activityRes = mockMvc.perform(get("/api/registration/admin/forms/{formId}/activity", formId)
+        // 5. Local registration_tracking_events persistence is retired: activity & funnel return empty/zeroed read-only responses
+        mockMvc.perform(get("/api/registration/admin/forms/{formId}/activity", formId)
                         .header("Authorization", "Bearer " + adminToken)
                         .header("X-Org-Id", orgId.toString())
                         .param("page", "0")
                         .param("size", "50"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalElements", greaterThanOrEqualTo(7)))
-                .andReturn();
+                .andExpect(jsonPath("$.totalElements", is(0)))
+                .andExpect(jsonPath("$.items", hasSize(0)));
 
-        JsonNode items = objectMapper.readTree(activityRes.getResponse().getContentAsString()).get("items");
-        boolean foundFormCreated = false;
-        boolean foundScrubbedView = false;
-        for (JsonNode item : items) {
-            if ("form.created".equals(item.get("eventType").asText())) {
-                foundFormCreated = true;
-                assertEquals("SERVER", item.get("source").asText());
-            }
-            if ("form.viewed".equals(item.get("eventType").asText())) {
-                foundScrubbedView = true;
-                JsonNode meta = item.get("metadata");
-                assertFalse(meta.has("email"));
-                assertFalse(meta.has("phone"));
-                assertFalse(meta.has("dob"));
-                assertFalse(meta.has("dateOfBirth"));
-                assertFalse(meta.has("signatureData"));
-                assertFalse(meta.has("answers"));
-                assertFalse(meta.has("participantProfile"));
-                assertEquals(false, meta.get("kiosk").asBoolean());
-            }
-        }
-        assertTrue(foundFormCreated, "Expected server auto-recorded form.created event");
-        assertTrue(foundScrubbedView, "Expected scrubbed form.viewed event");
-
-        // 6. Funnel summary endpoint
+        // 6. Funnel summary endpoint (deprecated local read returns zeroed summary)
         mockMvc.perform(get("/api/registration/admin/forms/{formId}/activity/funnel", formId)
                         .header("Authorization", "Bearer " + adminToken)
                         .header("X-Org-Id", orgId.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.formId", is(formId.toString())))
-                .andExpect(jsonPath("$.totalViews", is(1)))
+                .andExpect(jsonPath("$.totalViews", is(0)))
                 .andExpect(jsonPath("$.totalSubmissions", is(0)))
-                .andExpect(jsonPath("$.steps[?(@.stepId=='details')].enteredCount", contains(1)))
-                .andExpect(jsonPath("$.steps[?(@.stepId=='details')].completedCount", contains(1)))
-                .andExpect(jsonPath("$.steps[?(@.stepId=='details')].avgDurationMs", contains(12000)))
-                .andExpect(jsonPath("$.steps[?(@.stepId=='waivers')].abandonedCount", contains(1)))
-                .andExpect(jsonPath("$.topValidationErrors[0].fieldKey", is("weight")))
-                .andExpect(jsonPath("$.topValidationErrors[0].rule", is("required")))
-                .andExpect(jsonPath("$.topValidationErrors[0].count", is(1)));
+                .andExpect(jsonPath("$.steps", hasSize(0)))
+                .andExpect(jsonPath("$.topValidationErrors", hasSize(0)));
     }
 
     @Test
@@ -344,20 +315,18 @@ class IntakeTrackingIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status", is("WAITLISTED")));
 
-        // Admin sees both SUBMISSION_LIFECYCLE and STAFF_REVIEW events
+        // Local tracking persistence is retired; deprecated endpoints still enforce org/owner RBAC
         mockMvc.perform(get("/api/registration/admin/submissions/{id}/activity", submissionId)
                         .header("Authorization", "Bearer " + adminToken)
                         .header("X-Org-Id", orgId.toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[*].eventType", hasItems("submission.submitted", "submission.status_changed", "submission.admin_fields_updated")));
+                .andExpect(jsonPath("$", hasSize(0)));
 
-        // Owner sees registrant-safe subset ONLY (no STAFF_REVIEW / ADMIN_BUILDER events)
+        // Owner sees empty list (deprecated local read retired in favor of tracker-service)
         mockMvc.perform(get("/api/registration/my-submissions/{id}/activity", submissionId)
                         .header("Authorization", "Bearer " + userToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[*].eventType", hasItem("submission.submitted")))
-                .andExpect(jsonPath("$[*].category", not(hasItem("STAFF_REVIEW"))))
-                .andExpect(jsonPath("$[*].category", not(hasItem("ADMIN_BUILDER"))));
+                .andExpect(jsonPath("$", hasSize(0)));
 
         // Non-owner is forbidden
         mockMvc.perform(get("/api/registration/my-submissions/{id}/activity", submissionId)

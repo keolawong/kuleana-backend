@@ -4,12 +4,9 @@ import com.kahua.registration.dto.*;
 import com.kahua.registration.entity.*;
 import com.kahua.registration.repository.RegistrationFormRepository;
 import com.kahua.registration.repository.RegistrationSubmissionRepository;
-import com.kahua.registration.repository.RegistrationTrackingEventRepository;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
@@ -27,6 +24,16 @@ import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Intake tracking facade migrated off local {@code registration.registration_tracking_events} writes.
+ *
+ * <p>Per Tracker Event Policy v1.0.0 (§4.3):
+ * <ul>
+ *   <li>All authoritative lifecycle hops and audit events route non-blockingly to {@code tracker-service}.</li>
+ *   <li>Local writes to {@code registration.registration_tracking_events} are retired.</li>
+ *   <li>Unsubmitted wizard drafts, autosaves, validation errors, and reads are explicitly skipped.</li>
+ * </ul>
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -80,13 +87,19 @@ public class IntakeTrackingService {
             "medical_release.starter_loaded"
     );
 
-    private static final Set<String> FUNNEL_EVENT_TYPES = Set.of(
-            "form.viewed",
-            "submission.submitted",
-            "wizard.step_entered",
-            "wizard.step_completed",
-            "wizard.step_abandoned",
-            "validation.error"
+    private static final Set<String> SKIPPED_SERVER_EVENTS = Set.of(
+            "draft.saved",
+            "form.draft_saved"
+    );
+
+    private static final Set<String> PRICING_CONFIG_EVENTS = Set.of(
+            "sub_operation.created", "sub_operation.updated", "sub_operation.deleted",
+            "fee.created", "fee.updated", "fee.deleted",
+            "merchandise.created", "merchandise.updated", "merchandise.deleted",
+            "tax_config.updated", "quota.upserted",
+            "role.created", "role.updated", "role.deleted",
+            "user_roles.set",
+            "role_link.created", "role_link.updated", "role_link.deleted"
     );
 
     private static final Set<String> ADMIN_ROLE_NAMES = Set.of(
@@ -108,9 +121,9 @@ public class IntakeTrackingService {
             "participant_profile"
     );
 
-    private final RegistrationTrackingEventRepository trackingRepository;
     private final RegistrationFormRepository formRepository;
     private final RegistrationSubmissionRepository submissionRepository;
+    private final TrackerEventClient trackerEventClient;
     private final ObjectMapper objectMapper;
 
     private final ConcurrentHashMap<String, Deque<Long>> rateLimitBuckets = new ConcurrentHashMap<>();
@@ -133,6 +146,11 @@ public class IntakeTrackingService {
             if (orgId == null || eventType == null || eventType.isBlank()) {
                 return;
             }
+            String normalizedType = eventType.trim();
+            if (SKIPPED_SERVER_EVENTS.contains(normalizedType)) {
+                return;
+            }
+
             String resolvedActorUserId = actorUserId;
             String resolvedActorRole = actorRole;
             if (resolvedActorUserId == null || resolvedActorRole == null) {
@@ -146,27 +164,131 @@ public class IntakeTrackingService {
                     }
                 }
             }
-            RegistrationTrackingEvent event = RegistrationTrackingEvent.builder()
-                    .orgId(orgId)
-                    .formId(formId)
-                    .formVersionId(formVersionId)
-                    .submissionId(submissionId)
-                    .category(category != null ? category : TrackingCategory.ADMIN_BUILDER)
-                    .source(TrackingSource.SERVER)
-                    .eventType(truncate(eventType.trim(), 100))
-                    .entityType(truncate(entityType, 64))
-                    .entityId(truncate(entityId, 128))
-                    .actorUserId(truncate(resolvedActorUserId, 255))
-                    .actorRole(truncate(resolvedActorRole != null ? resolvedActorRole : "SYSTEM", 64))
-                    .status(TrackingStatus.SUCCESS)
-                    .beforeJson(beforeJson)
-                    .afterJson(afterJson)
-                    .metadataJson(metadataJson != null ? metadataJson : objectMapper.createObjectNode())
-                    .occurredAtUtc(OffsetDateTime.now())
-                    .build();
-            trackingRepository.save(event);
+            String actorId = resolvedActorUserId != null && !resolvedActorUserId.isBlank()
+                    ? resolvedActorUserId
+                    : "intake-service";
+            String actorType = "SYSTEM".equalsIgnoreCase(resolvedActorRole) ? "SYSTEM" : "USER";
+            List<String> actorRoles = resolvedActorRole != null && !resolvedActorRole.isBlank()
+                    ? List.of(resolvedActorRole)
+                    : List.of("SYSTEM");
+
+            // Route audit-only events directly to tracker-service /api/internal/ingest/audit
+            if ("form.published".equals(normalizedType)) {
+                String targetId = formId != null ? formId.toString() : entityId;
+                ObjectNode meta = enrichMetadata(metadataJson, formId, formVersionId, normalizedType);
+                trackerEventClient.emitAuditEvent(
+                        orgId,
+                        TrackerEventClient.auditIdempotencyKey("REGISTRATION_FORM", targetId, "FORM_PUBLISHED", UUID.randomUUID().toString()),
+                        "FORM_PUBLISHED",
+                        "REGISTRATION_FORM",
+                        targetId,
+                        actorId,
+                        actorType,
+                        actorRoles,
+                        "SUCCESS",
+                        "FORM_PUBLISHED",
+                        null,
+                        beforeJson,
+                        afterJson,
+                        meta,
+                        OffsetDateTime.now());
+                return;
+            }
+
+            if ("agreement.created".equals(normalizedType) || "medical_release.saved".equals(normalizedType)) {
+                ObjectNode meta = enrichMetadata(metadataJson, formId, formVersionId, normalizedType);
+                trackerEventClient.emitAuditEvent(
+                        orgId,
+                        TrackerEventClient.auditIdempotencyKey("AGREEMENT_TEMPLATE", entityId, "AGREEMENT_VERSIONED", UUID.randomUUID().toString()),
+                        "AGREEMENT_VERSIONED",
+                        "AGREEMENT_TEMPLATE",
+                        entityId,
+                        actorId,
+                        actorType,
+                        actorRoles,
+                        "SUCCESS",
+                        "AGREEMENT_VERSIONED",
+                        null,
+                        beforeJson,
+                        afterJson,
+                        meta,
+                        OffsetDateTime.now());
+                return;
+            }
+
+            if (PRICING_CONFIG_EVENTS.contains(normalizedType)) {
+                String targetId = formId != null ? formId.toString() : entityId;
+                ObjectNode meta = enrichMetadata(metadataJson, formId, formVersionId, normalizedType);
+                trackerEventClient.emitAuditEvent(
+                        orgId,
+                        TrackerEventClient.auditIdempotencyKey("FORM_PRICING", targetId, "PRICING_CONFIG_SAVED", UUID.randomUUID().toString()),
+                        "PRICING_CONFIG_SAVED",
+                        "FORM_PRICING",
+                        targetId,
+                        actorId,
+                        actorType,
+                        actorRoles,
+                        "SUCCESS",
+                        normalizedType.toUpperCase(Locale.ROOT).replace('.', '_'),
+                        null,
+                        beforeJson,
+                        afterJson,
+                        meta,
+                        OffsetDateTime.now());
+                return;
+            }
+
+            // Route remaining registration lifecycle hops (if any caller invokes recordServerEvent with a submissionId)
+            if (submissionId != null) {
+                String stepKey = mapLifecycleStepKey(normalizedType);
+                if (stepKey != null) {
+                    String action = switch (stepKey) {
+                        case "SUBMITTED" -> "START";
+                        case "CANCELLED" -> "CANCEL";
+                        default -> "ADVANCE";
+                    };
+                    OffsetDateTime now = OffsetDateTime.now();
+                    Map<String, Object> extraWhat = new LinkedHashMap<>();
+                    if (formId != null) extraWhat.put("formId", formId.toString());
+                    if (formVersionId != null) extraWhat.put("formVersionId", formVersionId.toString());
+                    if (metadataJson != null && metadataJson.isObject()) {
+                        for (Map.Entry<String, JsonNode> entry : metadataJson.properties()) {
+                            if (entry.getKey() != null && !TrackerEventClient.isPiiKey(entry.getKey()) && entry.getValue().isValueNode()) {
+                                extraWhat.put(entry.getKey(), entry.getValue().asText());
+                            }
+                        }
+                    }
+                    ObjectNode payload = trackerEventClient.buildCanonicalPayload(
+                            actorId,
+                            actorType,
+                            actorRoles,
+                            "REGISTRATION_SUBMISSION",
+                            submissionId.toString(),
+                            "Registration " + stepKey.toLowerCase(Locale.ROOT).replace('_', ' '),
+                            now,
+                            extractChangedFields(beforeJson, afterJson),
+                            beforeJson,
+                            afterJson,
+                            normalizedType.toUpperCase(Locale.ROOT).replace('.', '_'),
+                            null,
+                            null,
+                            extraWhat);
+                    trackerEventClient.emitProcessHop(
+                            orgId,
+                            TrackerEventClient.registrationHopIdempotencyKey(submissionId, stepKey, UUID.randomUUID().toString()),
+                            TrackerEventClient.PROCESS_REGISTRATION_LIFECYCLE,
+                            submissionId.toString(),
+                            stepKey,
+                            action,
+                            "CANCELLED".equals(stepKey) ? "CANCELLED" : null,
+                            actorId,
+                            null,
+                            now,
+                            payload);
+                }
+            }
         } catch (Exception ex) {
-            log.warn("Failed to record server tracking event '{}' for org {}: {}", eventType, orgId, ex.getMessage());
+            log.warn("Failed to route tracking event '{}' for org {}: {}", eventType, orgId, ex.getMessage());
         }
     }
 
@@ -197,7 +319,11 @@ public class IntakeTrackingService {
         );
     }
 
-    @Transactional
+    /**
+     * Validates client tracking batches (allowlist, RBAC, rate limits, PII scrubbing).
+     * Local {@code registration.registration_tracking_events} persistence is retired per Tracker Event Policy v1.0.0 (§4.3).
+     */
+    @Transactional(readOnly = true)
     public TrackingEventBatchResponseDto ingestClientBatch(
             TrackingEventBatchRequestDto request,
             Authentication auth,
@@ -215,14 +341,9 @@ public class IntakeTrackingService {
         checkRateLimit(rateKey, request.getEvents().size());
 
         boolean isAdminCaller = isAdmin(auth);
-        String actorUserId = (auth != null && auth.isAuthenticated() && !"anonymousUser".equals(auth.getPrincipal()))
-                ? auth.getName()
-                : null;
-        String actorRole = resolveActorRole(auth);
-
         Map<UUID, RegistrationForm> formByIdCache = new HashMap<>();
         Map<String, RegistrationForm> formBySlugCache = new HashMap<>();
-        List<RegistrationTrackingEvent> toPersist = new ArrayList<>();
+        int accepted = 0;
         int rejected = 0;
 
         for (TrackingEventItemRequestDto item : request.getEvents()) {
@@ -256,59 +377,31 @@ public class IntakeTrackingService {
 
             RegistrationForm resolvedForm = resolveForm(item, formByIdCache, formBySlugCache);
             UUID orgId = resolvedForm != null ? resolvedForm.getOrgId() : null;
-            UUID formId = resolvedForm != null ? resolvedForm.getId() : null;
 
             if (orgId == null && item.getSubmissionId() != null) {
                 Optional<RegistrationSubmission> subOpt = submissionRepository.findById(item.getSubmissionId());
                 if (subOpt.isPresent()) {
                     orgId = subOpt.get().getOrgId();
-                    if (formId == null && subOpt.get().getForm() != null) {
-                        formId = subOpt.get().getForm().getId();
-                    }
                 }
             }
 
             if (orgId == null) {
-                // Server must always resolve orgId from authoritative entities; reject unresolvable events
                 rejected++;
                 continue;
             }
 
-            JsonNode scrubbedMetadata = scrubPii(item.getMetadata());
-
-            toPersist.add(RegistrationTrackingEvent.builder()
-                    .orgId(orgId)
-                    .formId(formId)
-                    .formVersionId(item.getFormVersionId())
-                    .submissionId(item.getSubmissionId())
-                    .sessionId(truncate(request.getSessionId(), 128))
-                    .category(resolvedCategory)
-                    .source(TrackingSource.CLIENT)
-                    .eventType(truncate(eventType, 100))
-                    .stepId(truncate(item.getStepId(), 64))
-                    .entityType(truncate(item.getEntityType(), 64))
-                    .entityId(truncate(item.getEntityId(), 128))
-                    .actorUserId(truncate(actorUserId, 255))
-                    .actorRole(truncate(actorRole, 64))
-                    .durationMs(item.getDurationMs())
-                    .status(item.getStatus() != null ? item.getStatus() : TrackingStatus.SUCCESS)
-                    .errorCode(truncate(item.getErrorCode(), 64))
-                    .metadataJson(scrubbedMetadata)
-                    .clientTimestampUtc(item.getClientTimestampUtc())
-                    .occurredAtUtc(OffsetDateTime.now())
-                    .build());
-        }
-
-        if (!toPersist.isEmpty()) {
-            trackingRepository.saveAll(toPersist);
+            // Scrub PII and drop local write (wizard clicks / drafts / views are not persisted to tracker-service)
+            scrubPii(item.getMetadata());
+            accepted++;
         }
 
         return TrackingEventBatchResponseDto.builder()
-                .accepted(toPersist.size())
+                .accepted(accepted)
                 .rejected(rejected)
                 .build();
     }
 
+    @Deprecated
     @Transactional(readOnly = true)
     public TrackingActivityPageDto getFormActivity(
             UUID orgId,
@@ -325,29 +418,16 @@ public class IntakeTrackingService {
         requireFormForOrg(orgId, formId);
         int safePage = Math.max(0, page);
         int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
-
-        Page<RegistrationTrackingEvent> result = trackingRepository.findFormActivity(
-                orgId,
-                formId,
-                category,
-                normalizeOptionalFilter(eventType),
-                normalizeOptionalFilter(actorUserId),
-                normalizeOptionalFilter(entityType),
-                source,
-                from,
-                to,
-                PageRequest.of(safePage, safeSize)
-        );
-
         return TrackingActivityPageDto.builder()
-                .items(result.getContent().stream().map(e -> toDto(e, false)).toList())
+                .items(List.of())
                 .page(safePage)
                 .size(safeSize)
-                .totalElements(result.getTotalElements())
-                .hasMore(result.hasNext())
+                .totalElements(0L)
+                .hasMore(false)
                 .build();
     }
 
+    @Deprecated
     @Transactional(readOnly = true)
     public TrackingFunnelSummaryDto getFormFunnelSummary(
             UUID orgId,
@@ -355,94 +435,17 @@ public class IntakeTrackingService {
             OffsetDateTime from,
             OffsetDateTime to) {
         requireFormForOrg(orgId, formId);
-        List<RegistrationTrackingEvent> events = trackingRepository.findFunnelEvents(
-                orgId, formId, FUNNEL_EVENT_TYPES, from, to);
-
-        long totalViews = 0;
-        long totalSubmissions = 0;
-        Map<String, StepAggregator> stepMap = new LinkedHashMap<>();
-        Map<String, Long> validationErrorCounts = new HashMap<>();
-
-        for (RegistrationTrackingEvent e : events) {
-            String type = e.getEventType();
-            if ("form.viewed".equals(type)) {
-                totalViews++;
-            } else if ("submission.submitted".equals(type)) {
-                totalSubmissions++;
-            } else if ("wizard.step_entered".equals(type)
-                    || "wizard.step_completed".equals(type)
-                    || "wizard.step_abandoned".equals(type)) {
-                String stepId = e.getStepId() != null && !e.getStepId().isBlank() ? e.getStepId() : "unknown";
-                StepAggregator agg = stepMap.computeIfAbsent(stepId, k -> new StepAggregator());
-                if ("wizard.step_entered".equals(type)) {
-                    agg.entered++;
-                } else if ("wizard.step_completed".equals(type)) {
-                    agg.completed++;
-                    if (e.getDurationMs() != null && e.getDurationMs() >= 0) {
-                        agg.durationSum += e.getDurationMs();
-                        agg.durationCount++;
-                    }
-                } else {
-                    agg.abandoned++;
-                    if (e.getDurationMs() != null && e.getDurationMs() >= 0) {
-                        agg.durationSum += e.getDurationMs();
-                        agg.durationCount++;
-                    }
-                }
-            } else if ("validation.error".equals(type)) {
-                JsonNode meta = e.getMetadataJson();
-                String fieldKey = meta != null && meta.hasNonNull("fieldKey")
-                        ? meta.get("fieldKey").asText("unknown")
-                        : "unknown";
-                String rule = meta != null && meta.hasNonNull("rule")
-                        ? meta.get("rule").asText(e.getErrorCode() != null ? e.getErrorCode() : "invalid")
-                        : (e.getErrorCode() != null ? e.getErrorCode() : "invalid");
-                String key = fieldKey + "\u0000" + rule;
-                validationErrorCounts.merge(key, 1L, Long::sum);
-            }
-        }
-
-        double conversionRate = totalViews > 0
-                ? Math.round(((double) totalSubmissions / totalViews) * 10000.0) / 10000.0
-                : 0.0;
-
-        List<TrackingFunnelStepDto> steps = stepMap.entrySet().stream()
-                .map(entry -> {
-                    StepAggregator agg = entry.getValue();
-                    Long avgDuration = agg.durationCount > 0 ? agg.durationSum / agg.durationCount : null;
-                    return TrackingFunnelStepDto.builder()
-                            .stepId(entry.getKey())
-                            .enteredCount(agg.entered)
-                            .completedCount(agg.completed)
-                            .abandonedCount(agg.abandoned)
-                            .avgDurationMs(avgDuration)
-                            .build();
-                })
-                .toList();
-
-        List<TrackingValidationErrorCountDto> topErrors = validationErrorCounts.entrySet().stream()
-                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
-                .limit(5)
-                .map(entry -> {
-                    String[] parts = entry.getKey().split("\u0000", 2);
-                    return TrackingValidationErrorCountDto.builder()
-                            .fieldKey(parts[0])
-                            .rule(parts.length > 1 ? parts[1] : "invalid")
-                            .count(entry.getValue())
-                            .build();
-                })
-                .toList();
-
         return TrackingFunnelSummaryDto.builder()
                 .formId(formId)
-                .totalViews(totalViews)
-                .totalSubmissions(totalSubmissions)
-                .conversionRate(conversionRate)
-                .steps(steps)
-                .topValidationErrors(topErrors)
+                .totalViews(0L)
+                .totalSubmissions(0L)
+                .conversionRate(0.0)
+                .steps(List.of())
+                .topValidationErrors(List.of())
                 .build();
     }
 
+    @Deprecated
     @Transactional(readOnly = true)
     public List<TrackingEventDto> getAdminSubmissionActivity(UUID orgId, UUID submissionId) {
         RegistrationSubmission submission = submissionRepository.findById(submissionId)
@@ -450,12 +453,10 @@ public class IntakeTrackingService {
         if (!submission.getOrgId().equals(orgId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Submission belongs to another organization");
         }
-        return trackingRepository.findByOrgIdAndSubmissionIdOrderByOccurredAtUtcDesc(orgId, submissionId)
-                .stream()
-                .map(e -> toDto(e, false))
-                .toList();
+        return List.of();
     }
 
+    @Deprecated
     @Transactional(readOnly = true)
     public List<TrackingEventDto> getMySubmissionActivity(UUID submissionId, String currentUserId) {
         RegistrationSubmission submission = submissionRepository.findById(submissionId)
@@ -463,12 +464,7 @@ public class IntakeTrackingService {
         if (currentUserId == null || !submission.getAccountUserId().equals(currentUserId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You do not have permission to access this submission");
         }
-        return trackingRepository.findBySubmissionIdAndCategoryNotInOrderByOccurredAtUtcDesc(
-                        submissionId,
-                        List.of(TrackingCategory.ADMIN_BUILDER, TrackingCategory.STAFF_REVIEW))
-                .stream()
-                .map(e -> toDto(e, true))
-                .toList();
+        return List.of();
     }
 
     public JsonNode scrubPii(JsonNode node) {
@@ -504,46 +500,50 @@ public class IntakeTrackingService {
         return node;
     }
 
-    private JsonNode stripAdminFieldsForRegistrant(JsonNode node) {
-        if (node == null || node.isNull() || !node.isObject()) {
-            return null;
-        }
+    private ObjectNode enrichMetadata(JsonNode metadataJson, UUID formId, UUID formVersionId, String sourceEventType) {
         ObjectNode out = objectMapper.createObjectNode();
-        for (Map.Entry<String, JsonNode> entry : node.properties()) {
-            String key = entry.getKey();
-            if (key == null) continue;
-            String lower = key.toLowerCase(Locale.ROOT);
-            if (lower.equals("adminfieldsjson") || lower.equals("adminfields") || lower.equals("admin_fields_json")) {
-                continue;
+        if (metadataJson != null && metadataJson.isObject()) {
+            JsonNode scrubbed = trackerEventClient.sanitizeNode(metadataJson);
+            if (scrubbed != null && scrubbed.isObject()) {
+                for (Map.Entry<String, JsonNode> entry : scrubbed.properties()) {
+                    out.set(entry.getKey(), entry.getValue());
+                }
             }
-            out.set(key, entry.getValue());
         }
-        return out.isEmpty() ? null : out;
+        if (formId != null) {
+            out.put("formId", formId.toString());
+        }
+        if (formVersionId != null) {
+            out.put("formVersionId", formVersionId.toString());
+        }
+        out.put("sourceEventType", sourceEventType);
+        return out;
     }
 
-    private TrackingEventDto toDto(RegistrationTrackingEvent e, boolean registrantSafe) {
-        return TrackingEventDto.builder()
-                .id(e.getId())
-                .formId(e.getFormId())
-                .formVersionId(e.getFormVersionId())
-                .submissionId(e.getSubmissionId())
-                .sessionId(registrantSafe ? null : e.getSessionId())
-                .category(e.getCategory())
-                .source(e.getSource())
-                .eventType(e.getEventType())
-                .stepId(e.getStepId())
-                .entityType(e.getEntityType())
-                .entityId(e.getEntityId())
-                .actorUserId(registrantSafe ? null : e.getActorUserId())
-                .actorRole(e.getActorRole())
-                .durationMs(e.getDurationMs())
-                .status(e.getStatus())
-                .errorCode(e.getErrorCode())
-                .beforeJson(registrantSafe ? stripAdminFieldsForRegistrant(e.getBeforeJson()) : e.getBeforeJson())
-                .afterJson(registrantSafe ? stripAdminFieldsForRegistrant(e.getAfterJson()) : e.getAfterJson())
-                .metadata(e.getMetadataJson())
-                .occurredAtUtc(e.getOccurredAtUtc())
-                .build();
+    private String mapLifecycleStepKey(String normalizedType) {
+        return switch (normalizedType) {
+            case "submission.submitted" -> "SUBMITTED";
+            case "registration.edited" -> "EDITED";
+            case "registration.swapped" -> "OPTION_SWAPPED";
+            case "registration.cancel_confirmed" -> "CANCELLED";
+            case "submission.status_changed", "submission.admin_fields_updated" -> "ADMIN_UPDATED";
+            default -> null;
+        };
+    }
+
+    private List<String> extractChangedFields(JsonNode beforeJson, JsonNode afterJson) {
+        Set<String> keys = new LinkedHashSet<>();
+        if (beforeJson != null && beforeJson.isObject()) {
+            beforeJson.propertyNames().stream()
+                    .filter(k -> k != null && !TrackerEventClient.isPiiKey(k))
+                    .forEach(keys::add);
+        }
+        if (afterJson != null && afterJson.isObject()) {
+            afterJson.propertyNames().stream()
+                    .filter(k -> k != null && !TrackerEventClient.isPiiKey(k))
+                    .forEach(keys::add);
+        }
+        return new ArrayList<>(keys);
     }
 
     private RegistrationForm resolveForm(
@@ -613,22 +613,5 @@ public class IntakeTrackingService {
             return "ADMIN";
         }
         return "REGISTRANT";
-    }
-
-    private String normalizeOptionalFilter(String value) {
-        return (value == null || value.isBlank()) ? null : value.trim();
-    }
-
-    private String truncate(String value, int maxLen) {
-        if (value == null) return null;
-        return value.length() <= maxLen ? value : value.substring(0, maxLen);
-    }
-
-    private static class StepAggregator {
-        long entered = 0;
-        long completed = 0;
-        long abandoned = 0;
-        long durationSum = 0;
-        long durationCount = 0;
     }
 }

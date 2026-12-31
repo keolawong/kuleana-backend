@@ -84,3 +84,7 @@ kahua:
     base-url: ${ASSETS_BASE_URL:http://localhost:8083}
   ringside:
     base-url: ${RINGSIDE_BASE_URL:http://localhost:8085}
+  tracker:
+    base-url: ${TRACKER_BASE_URL:http://tracker-service:8082}
+    enabled: ${TRACKER_ENABLED:true}
+    internal-service-key: ${INTERNAL_SERVICE_KEY:${INTERNAL_TASK_API_KEY:}}
