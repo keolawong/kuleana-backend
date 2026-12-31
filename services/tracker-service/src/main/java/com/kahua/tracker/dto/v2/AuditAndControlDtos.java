@@ -199,8 +199,40 @@ public final class AuditAndControlDtos {
             UUID controlId,
             String outcome,
             JsonNode before,
-            JsonNode after
-    ) {}
+            JsonNode after,
+            String processDefCode,
+            String externalId
+    ) {
+        public AuditIngestRequest(
+                String idempotencyKey,
+                String action,
+                String entityType,
+                String entityId,
+                String actorId,
+                String actorType,
+                List<String> actorRoles,
+                UUID processId,
+                UUID rootProcessId,
+                UUID parentProcessId,
+                UUID hopId,
+                String correlationId,
+                String requestId,
+                String reasonCode,
+                UUID controlId,
+                String outcome,
+                JsonNode before,
+                JsonNode after
+        ) {
+            this(
+                    idempotencyKey, action, entityType, entityId,
+                    actorId, actorType, actorRoles,
+                    processId, rootProcessId, parentProcessId, hopId,
+                    correlationId, requestId, reasonCode, controlId,
+                    outcome, before, after,
+                    null, null
+            );
+        }
+    }
 
     public record AuditIngestResponse(
             UUID id,

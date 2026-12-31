@@ -59,7 +59,9 @@ public final class TrackerEventDtos {
             OffsetDateTime occurredAt,
             Map<String, Object> before,
             Map<String, Object> after,
-            CanonicalPayload metadata
+            CanonicalPayload metadata,
+            String processDefCode,
+            String externalId
     ) {}
 
     /**

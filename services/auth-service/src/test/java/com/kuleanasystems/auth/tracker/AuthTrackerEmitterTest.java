@@ -108,6 +108,8 @@ class AuthTrackerEmitterTest {
         assertThat(event.entityType()).isEqualTo("SECURITY_SESSION");
         assertThat(event.entityId()).isEqualTo(userId.toString());
         assertThat(event.outcome()).isEqualTo("SUCCESS");
+        assertThat(event.processDefCode()).isEqualTo("USER_LIFECYCLE");
+        assertThat(event.externalId()).isEqualTo(userId.toString());
         assertThat(event.idempotencyKey()).startsWith("auth:audit:SECURITY_SESSION:" + userId + ":USER_LOGIN_SUCCEEDED:");
 
         String json = objectMapper.writeValueAsString(event).toLowerCase();
@@ -132,6 +134,8 @@ class AuthTrackerEmitterTest {
         assertThat(event.entityId()).isEqualTo("UNKNOWN");
         assertThat(event.outcome()).isEqualTo("FAILURE");
         assertThat(event.reasonCode()).isEqualTo("INVALID_CREDENTIALS");
+        assertThat(event.processDefCode()).isNull();
+        assertThat(event.externalId()).isNull();
         assertThat(event.idempotencyKey()).startsWith("auth:audit:SECURITY_SESSION:UNKNOWN:USER_LOGIN_FAILED:");
 
         String json = objectMapper.writeValueAsString(event).toLowerCase();
@@ -141,6 +145,41 @@ class AuthTrackerEmitterTest {
                 .doesNotContain("password")
                 .doesNotContain("remoteaddr")
                 .doesNotContain("ipaddress");
+    }
+
+    @Test
+    void emitLoginFailedLinksToUserLifecycleWhenUserMatched() {
+        UUID orgId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+
+        emitter.emitLoginFailed(orgId, userId, "INVALID_PASSWORD");
+
+        ArgumentCaptor<AuditOnlyEvent> captor = ArgumentCaptor.forClass(AuditOnlyEvent.class);
+        verify(mockClient).emitAuditEvent(eq(orgId), captor.capture());
+
+        AuditOnlyEvent event = captor.getValue();
+        assertThat(event.action()).isEqualTo("USER_LOGIN_FAILED");
+        assertThat(event.entityId()).isEqualTo(userId.toString());
+        assertThat(event.processDefCode()).isEqualTo("USER_LIFECYCLE");
+        assertThat(event.externalId()).isEqualTo(userId.toString());
+    }
+
+    @Test
+    void emitAccountLockChangedLinksToUserLifecycleWhenUserMatched() {
+        UUID orgId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID actorId = UUID.randomUUID();
+
+        emitter.emitAccountLocked(orgId, userId, 5, 1);
+        emitter.emitAccountUnlocked(orgId, userId, actorId);
+
+        ArgumentCaptor<AuditOnlyEvent> captor = ArgumentCaptor.forClass(AuditOnlyEvent.class);
+        verify(mockClient, org.mockito.Mockito.times(2)).emitAuditEvent(eq(orgId), captor.capture());
+
+        for (AuditOnlyEvent event : captor.getAllValues()) {
+            assertThat(event.processDefCode()).isEqualTo("USER_LIFECYCLE");
+            assertThat(event.externalId()).isEqualTo(userId.toString());
+        }
     }
 
     @Test
@@ -159,6 +198,8 @@ class AuthTrackerEmitterTest {
         assertThat(event.action()).isEqualTo("TOKEN_REUSE_REVOCATION");
         assertThat(event.entityType()).isEqualTo("REFRESH_TOKEN");
         assertThat(event.outcome()).isEqualTo("BREACH");
+        assertThat(event.processDefCode()).isEqualTo("USER_LIFECYCLE");
+        assertThat(event.externalId()).isEqualTo(userId.toString());
         assertThat(event.after()).containsEntry("revokedCount", 3);
         assertThat(event.idempotencyKey()).startsWith("auth:audit:REFRESH_TOKEN:" + tokenId + ":TOKEN_REUSE_REVOCATION:");
 

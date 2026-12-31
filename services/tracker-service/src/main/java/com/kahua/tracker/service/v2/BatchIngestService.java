@@ -89,6 +89,26 @@ public class BatchIngestService {
                 ? request.outcome().trim().toUpperCase()
                 : "ALLOWED";
 
+        UUID processId = request.processId();
+        UUID rootProcessId = request.rootProcessId();
+        UUID parentProcessId = request.parentProcessId();
+        if (processId == null) {
+            String defCode = blankToNull(request.processDefCode());
+            String externalId = blankToNull(request.externalId());
+            if (defCode != null && externalId != null) {
+                Optional<ProcessInstance> linked = resolvePublishedDefinition(orgId, defCode)
+                        .flatMap(def -> processInstanceRepository
+                                .findFirstByOrgIdAndProcessDefIdAndExternalIdOrderByCreatedAtDesc(
+                                        orgId, def.getId(), externalId));
+                if (linked.isPresent()) {
+                    ProcessInstance inst = linked.get();
+                    processId = inst.getId();
+                    rootProcessId = inst.getRootProcessId();
+                    parentProcessId = inst.getParentProcessId();
+                }
+            }
+        }
+
         AuditEvent saved = auditLedgerService.recordEvent(
                 orgId,
                 actorId,
@@ -97,9 +117,9 @@ public class BatchIngestService {
                 request.action().trim(),
                 request.entityType().trim(),
                 request.entityId().trim(),
-                request.processId(),
-                request.rootProcessId(),
-                request.parentProcessId(),
+                processId,
+                rootProcessId,
+                parentProcessId,
                 request.hopId(),
                 request.correlationId(),
                 request.requestId(),

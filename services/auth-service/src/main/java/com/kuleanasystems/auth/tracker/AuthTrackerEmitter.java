@@ -412,14 +412,18 @@ public class AuthTrackerEmitter {
         emitAudit(orgId, userId, "SYSTEM", "ACCOUNT_LOCKED", "USER_ACCOUNT",
                 userId != null ? userId.toString() : null,
                 "LOCKED", "MAX_FAILED_ATTEMPTS", null, null, after,
-                "User account locked after repeated failed attempts");
+                "User account locked after repeated failed attempts",
+                userId != null ? TrackerEventDtos.USER_LIFECYCLE : null,
+                userId != null ? userId.toString() : null);
     }
 
     public void emitAccountUnlocked(UUID orgId, UUID userId, UUID actorId) {
         emitAudit(orgId, actorId, actorId != null ? "USER" : "SYSTEM", "ACCOUNT_UNLOCKED", "USER_ACCOUNT",
                 userId != null ? userId.toString() : null,
                 "SUCCESS", "ACCOUNT_UNLOCKED", null, Map.of("locked", true), Map.of("locked", false),
-                "User account unlocked");
+                "User account unlocked",
+                userId != null ? TrackerEventDtos.USER_LIFECYCLE : null,
+                userId != null ? userId.toString() : null);
     }
 
     public void emitTokenReuseRevocation(UUID orgId, UUID userId, UUID tokenId, UUID tokenFamilyId, int revokedCount) {
@@ -434,7 +438,9 @@ public class AuthTrackerEmitter {
         emitAudit(orgId, userId, "SYSTEM", "TOKEN_REUSE_REVOCATION", "REFRESH_TOKEN",
                 tokenId != null ? tokenId.toString() : null,
                 "BREACH", "REFRESH_TOKEN_REUSE_DETECTED", null, null, after,
-                "Refresh token reuse detected; token family revoked");
+                "Refresh token reuse detected; token family revoked",
+                userId != null ? TrackerEventDtos.USER_LIFECYCLE : null,
+                userId != null ? userId.toString() : null);
     }
 
     public void emitLoginSucceeded(UUID orgId, UUID userId) {
@@ -442,7 +448,9 @@ public class AuthTrackerEmitter {
         Map<String, Object> after = Map.of("authenticated", true);
         emitAudit(orgId, userId, userId != null ? "USER" : "SYSTEM", "USER_LOGIN_SUCCEEDED", "SECURITY_SESSION",
                 entityId, "SUCCESS", "USER_LOGIN_SUCCEEDED", null, null, after,
-                "User signed in");
+                "User signed in",
+                userId != null ? TrackerEventDtos.USER_LIFECYCLE : null,
+                userId != null ? userId.toString() : null);
     }
 
     public void emitLoginFailed(UUID orgId, UUID userId, String reasonCode) {
@@ -451,7 +459,9 @@ public class AuthTrackerEmitter {
         Map<String, Object> after = Map.of("authenticated", false);
         emitAudit(orgId, userId, userId != null ? "USER" : "SYSTEM", "USER_LOGIN_FAILED", "SECURITY_SESSION",
                 entityId, "FAILURE", safeReason, null, null, after,
-                "User sign-in failed");
+                "User sign-in failed",
+                userId != null ? TrackerEventDtos.USER_LIFECYCLE : null,
+                userId != null ? userId.toString() : null);
     }
 
     private void emitAudit(
@@ -467,6 +477,26 @@ public class AuthTrackerEmitter {
             Map<String, Object> before,
             Map<String, Object> after,
             String summary
+    ) {
+        emitAudit(orgId, actorId, actorType, action, entityType, entityId, outcome, reasonCode,
+                onBehalfOf, before, after, summary, null, null);
+    }
+
+    private void emitAudit(
+            UUID orgId,
+            UUID actorId,
+            String actorType,
+            String action,
+            String entityType,
+            String entityId,
+            String outcome,
+            String reasonCode,
+            String onBehalfOf,
+            Map<String, Object> before,
+            Map<String, Object> after,
+            String summary,
+            String processDefCode,
+            String externalId
     ) {
         OffsetDateTime now = nowUtc();
         String safeEntityId = entityId != null ? entityId : "unknown";
@@ -491,7 +521,9 @@ public class AuthTrackerEmitter {
                 now,
                 before,
                 after,
-                metadata
+                metadata,
+                processDefCode,
+                externalId
         );
         client.emitAuditEvent(orgId, event);
     }

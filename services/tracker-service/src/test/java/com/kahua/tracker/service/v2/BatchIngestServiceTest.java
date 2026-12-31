@@ -219,4 +219,97 @@ class BatchIngestServiceTest {
         assertEquals("ACCOUNT_LOCKED", resp.action());
         assertEquals("BREACH", resp.outcome());
     }
+
+    @Test
+    void ingestAudit_linksToProcessInstance_whenDefCodeAndExternalIdMatch() {
+        UUID orgId = UUID.randomUUID();
+        UUID defId = UUID.randomUUID();
+        UUID procId = UUID.randomUUID();
+        UUID rootProcId = UUID.randomUUID();
+        UUID parentProcId = UUID.randomUUID();
+        UUID savedId = UUID.randomUUID();
+        OffsetDateTime now = OffsetDateTime.now();
+
+        ProcessDefinition def = ProcessDefinition.builder()
+                .id(defId).orgId(null).code("USER_LIFECYCLE").version(1).status("PUBLISHED").build();
+        ProcessInstance inst = ProcessInstance.builder()
+                .id(procId).orgId(orgId).processDefId(defId).externalId("user-42")
+                .rootProcessId(rootProcId).parentProcessId(parentProcId).status("ACTIVE").build();
+
+        when(processDefinitionRepository.findFirstByOrgIdAndCodeAndStatusOrderByVersionDesc(orgId, "USER_LIFECYCLE", "PUBLISHED"))
+                .thenReturn(Optional.empty());
+        when(processDefinitionRepository.findFirstByOrgIdIsNullAndCodeAndStatusOrderByVersionDesc("USER_LIFECYCLE", "PUBLISHED"))
+                .thenReturn(Optional.of(def));
+        when(processInstanceRepository.findFirstByOrgIdAndProcessDefIdAndExternalIdOrderByCreatedAtDesc(orgId, defId, "user-42"))
+                .thenReturn(Optional.of(inst));
+        when(auditLedgerService.recordEvent(
+                eq(orgId), eq("internal-service"), eq("SERVICE"), eq(List.of("SERVICE")),
+                eq("USER_LOGIN_SUCCEEDED"), eq("SECURITY_SESSION"), eq("user-42"),
+                eq(procId), eq(rootProcId), eq(parentProcId), isNull(), isNull(), isNull(),
+                eq("USER_LOGIN_SUCCEEDED"), isNull(), eq("SUCCESS"), isNull(), isNull()))
+                .thenReturn(AuditEvent.builder()
+                        .id(savedId).orgId(orgId).action("USER_LOGIN_SUCCEEDED")
+                        .entityType("SECURITY_SESSION").entityId("user-42")
+                        .processId(procId).rootProcessId(rootProcId).parentProcessId(parentProcId)
+                        .outcome("SUCCESS").occurredAt(now).build());
+
+        AuditIngestRequest req = new AuditIngestRequest(
+                "auth:audit:SECURITY_SESSION:user-42:USER_LOGIN_SUCCEEDED:1",
+                "USER_LOGIN_SUCCEEDED", "SECURITY_SESSION", "user-42",
+                null, null, null, null, null, null, null, null, null,
+                "USER_LOGIN_SUCCEEDED", null, "SUCCESS", null, null,
+                "USER_LIFECYCLE", "user-42");
+
+        AuditIngestResponse resp = service.ingestAudit(orgId, "internal-service", "SERVICE", List.of("SERVICE"), req);
+
+        assertEquals(savedId, resp.id());
+        verify(auditLedgerService).recordEvent(
+                eq(orgId), eq("internal-service"), eq("SERVICE"), eq(List.of("SERVICE")),
+                eq("USER_LOGIN_SUCCEEDED"), eq("SECURITY_SESSION"), eq("user-42"),
+                eq(procId), eq(rootProcId), eq(parentProcId), isNull(), isNull(), isNull(),
+                eq("USER_LOGIN_SUCCEEDED"), isNull(), eq("SUCCESS"), isNull(), isNull());
+    }
+
+    @Test
+    void ingestAudit_leavesProcessLinksNull_whenDefCodeAndExternalIdDoNotMatch() {
+        UUID orgId = UUID.randomUUID();
+        UUID defId = UUID.randomUUID();
+        UUID savedId = UUID.randomUUID();
+        OffsetDateTime now = OffsetDateTime.now();
+
+        ProcessDefinition def = ProcessDefinition.builder()
+                .id(defId).orgId(null).code("USER_LIFECYCLE").version(1).status("PUBLISHED").build();
+
+        when(processDefinitionRepository.findFirstByOrgIdAndCodeAndStatusOrderByVersionDesc(orgId, "USER_LIFECYCLE", "PUBLISHED"))
+                .thenReturn(Optional.empty());
+        when(processDefinitionRepository.findFirstByOrgIdIsNullAndCodeAndStatusOrderByVersionDesc("USER_LIFECYCLE", "PUBLISHED"))
+                .thenReturn(Optional.of(def));
+        when(processInstanceRepository.findFirstByOrgIdAndProcessDefIdAndExternalIdOrderByCreatedAtDesc(orgId, defId, "missing-user"))
+                .thenReturn(Optional.empty());
+        when(auditLedgerService.recordEvent(
+                eq(orgId), eq("internal-service"), eq("SERVICE"), eq(List.of("SERVICE")),
+                eq("USER_LOGIN_FAILED"), eq("SECURITY_SESSION"), eq("missing-user"),
+                isNull(), isNull(), isNull(), isNull(), isNull(), isNull(),
+                eq("INVALID_CREDENTIALS"), isNull(), eq("FAILURE"), isNull(), isNull()))
+                .thenReturn(AuditEvent.builder()
+                        .id(savedId).orgId(orgId).action("USER_LOGIN_FAILED")
+                        .entityType("SECURITY_SESSION").entityId("missing-user")
+                        .outcome("FAILURE").occurredAt(now).build());
+
+        AuditIngestRequest req = new AuditIngestRequest(
+                "auth:audit:SECURITY_SESSION:missing-user:USER_LOGIN_FAILED:1",
+                "USER_LOGIN_FAILED", "SECURITY_SESSION", "missing-user",
+                null, null, null, null, null, null, null, null, null,
+                "INVALID_CREDENTIALS", null, "FAILURE", null, null,
+                "USER_LIFECYCLE", "missing-user");
+
+        AuditIngestResponse resp = service.ingestAudit(orgId, "internal-service", "SERVICE", List.of("SERVICE"), req);
+
+        assertEquals(savedId, resp.id());
+        verify(auditLedgerService).recordEvent(
+                eq(orgId), eq("internal-service"), eq("SERVICE"), eq(List.of("SERVICE")),
+                eq("USER_LOGIN_FAILED"), eq("SECURITY_SESSION"), eq("missing-user"),
+                isNull(), isNull(), isNull(), isNull(), isNull(), isNull(),
+                eq("INVALID_CREDENTIALS"), isNull(), eq("FAILURE"), isNull(), isNull());
+    }
 }
