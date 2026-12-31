@@ -45,6 +45,7 @@ public class BracketService {
     private final PendingRosterChangeRepository pendingRosterChangeRepository;
     private final DivisionAssignmentRepository divisionAssignmentRepository;
     private final TournamentSseService sseService;
+    private final TrackerEventClient trackerEventClient;
     private final ObjectMapper objectMapper;
 
     @Transactional
@@ -169,6 +170,13 @@ public class BracketService {
             .build());
 
         seedAndPopulateBracket(orgId, bracket, competitors, schoolMap);
+        trackerEventClient.emitBracketHop(
+            orgId, division.getId(), bracket.getId(), "GENERATED", "START", bracket.getStatus(),
+            null, "SYSTEM", List.of("SYSTEM"),
+            "BRACKET_GENERATED", "Bracket generated",
+            "init:" + bracket.getId(),
+            null, Map.of("bracketId", bracket.getId().toString(), "divisionId", division.getId().toString(), "bracketType", bracket.getBracketType(), "competitorCount", competitors.size())
+        );
         return bracket;
     }
 
@@ -390,6 +398,13 @@ public class BracketService {
             .build());
 
         seedAndPopulateBracket(orgId, bracket, new ArrayList<>(uniqueCompetitors.values()));
+        trackerEventClient.emitBracketHop(
+            orgId, primary.getId(), bracket.getId(), "MODIFIED", "ADVANCE", bracket.getStatus(),
+            null, "USER", List.of("ADMIN"),
+            "BRACKET_COMBINED", "Divisions combined into bracket",
+            "combine:" + bracket.getId(),
+            null, Map.of("bracketId", bracket.getId().toString(), "divisionCount", divisions.size(), "competitorCount", uniqueCompetitors.size())
+        );
         return bracket;
     }
 
@@ -441,6 +456,13 @@ public class BracketService {
             .build());
 
         populateBracketEntriesAndMatches(orgId, bracket, ordered, buildOrderedRound1Slots(ordered));
+        trackerEventClient.emitBracketHop(
+            orgId, bracket.getId(), bracket.getId(), "GENERATED", "START", bracket.getStatus(),
+            null, "USER", List.of("ADMIN"),
+            "CUSTOM_BRACKET_CREATED", "Custom bracket created",
+            "custom:" + bracket.getId(),
+            null, Map.of("bracketId", bracket.getId().toString(), "bracketType", bracket.getBracketType(), "isExhibition", isExhibition, "competitorCount", ordered.size())
+        );
         return bracket;
     }
 
@@ -509,6 +531,14 @@ public class BracketService {
             seedAndPopulateBracket(orgId, poolRun, pools.get(i));
             createdPools.add(poolRun);
         }
+        UUID origDivId = original.getDivisionId() != null ? original.getDivisionId() : original.getId();
+        trackerEventClient.emitBracketHop(
+            orgId, origDivId, original.getId(), "MODIFIED", "ADVANCE", original.getStatus(),
+            null, "USER", List.of("ADMIN"),
+            "BRACKET_SPLIT", "Bracket split into pools",
+            "split:" + original.getId() + ":" + createdPools.size(),
+            null, Map.of("bracketId", original.getId().toString(), "poolCount", createdPools.size())
+        );
         return createdPools;
     }
 
@@ -529,7 +559,16 @@ public class BracketService {
 
         populateBracketEntriesAndMatches(orgId, bracket, ordered, buildOrderedRound1Slots(ordered));
         bracket.setUpdatedAtUtc(Instant.now());
-        return divisionRunRepository.save(bracket);
+        DivisionRun saved = divisionRunRepository.save(bracket);
+        UUID divId = saved.getDivisionId() != null ? saved.getDivisionId() : saved.getId();
+        trackerEventClient.emitBracketHop(
+            orgId, divId, saved.getId(), "MODIFIED", "ADVANCE", saved.getStatus(),
+            null, "USER", List.of("ADMIN"),
+            "BRACKET_RESEEDED", "Bracket reseeded",
+            "reseed:" + saved.getUpdatedAtUtc().toEpochMilli(),
+            null, Map.of("bracketId", saved.getId().toString(), "competitorCount", ordered.size())
+        );
+        return saved;
     }
 
     @Transactional
@@ -660,6 +699,14 @@ public class BracketService {
 
         List<MatchOrHeat> updatedMatches = matchOrHeatRepository
             .findByDivisionRunIdOrderByMatchOrderAscRoundNumberAscPositionInRoundAsc(divisionRunId);
+        UUID swapDivId = bracket.getDivisionId() != null ? bracket.getDivisionId() : bracket.getId();
+        trackerEventClient.emitBracketHop(
+            orgId, swapDivId, bracket.getId(), "MODIFIED", "ADVANCE", bracket.getStatus(),
+            actorUserId != null ? actorUserId.toString() : null, "USER", List.of("ADMIN"),
+            "MANUAL_SLOT_SWAP", "Round-1 bracket slots swapped",
+            "swap:" + bracket.getUpdatedAtUtc().toEpochMilli(),
+            null, Map.of("bracketId", bracket.getId().toString(), "match1Id", match1Id.toString(), "match2Id", match2Id.toString())
+        );
         return Map.of("bracket", bracket, "matches", updatedMatches);
     }
 
@@ -736,6 +783,24 @@ public class BracketService {
             .afterSnapshotJson(captureBracketSnapshot(toDivisionRunId))
             .reason("Reassigned competitor " + person.getFirstName() + " " + person.getLastName())
             .build());
+
+        UUID fromDivId = fromRun.getDivisionId() != null ? fromRun.getDivisionId() : fromRun.getId();
+        UUID toDivId = toRun.getDivisionId() != null ? toRun.getDivisionId() : toRun.getId();
+        String actorIdStr = actorUserId != null ? actorUserId.toString() : null;
+        trackerEventClient.emitBracketHop(
+            orgId, fromDivId, fromRun.getId(), "MODIFIED", "ADVANCE", fromRun.getStatus(),
+            actorIdStr, "USER", List.of("ADMIN"),
+            "COMPETITOR_REASSIGNED_OUT", "Competitor reassigned out of bracket",
+            "reassign-out:" + personId + ":" + fromRun.getId(),
+            null, Map.of("bracketId", fromRun.getId().toString(), "personId", personId.toString(), "targetBracketId", toRun.getId().toString())
+        );
+        trackerEventClient.emitBracketHop(
+            orgId, toDivId, toRun.getId(), "MODIFIED", "ADVANCE", toRun.getStatus(),
+            actorIdStr, "USER", List.of("ADMIN"),
+            "COMPETITOR_REASSIGNED_IN", "Competitor reassigned into bracket",
+            "reassign-in:" + personId + ":" + toRun.getId(),
+            null, Map.of("bracketId", toRun.getId().toString(), "personId", personId.toString(), "sourceBracketId", fromRun.getId().toString())
+        );
 
         return Map.of("fromBracket", fromRun, "toBracket", toRun);
     }
@@ -1185,6 +1250,19 @@ public class BracketService {
         if (!toLink.isEmpty()) {
             matchOrHeatRepository.saveAll(toLink);
         }
+
+        UUID divId = bracket.getDivisionId() != null ? bracket.getDivisionId() : bracket.getId();
+        boolean isBracket = TrackerEventClient.isBracketRun(bracket.getBracketType());
+        for (MatchOrHeat m : saved) {
+            trackerEventClient.emitMatchHop(
+                orgId, divId, bracket.getId(), isBracket, m.getId(),
+                "SCHEDULED", "START", m.getStatus(),
+                null, "SYSTEM", List.of("SYSTEM"),
+                "MATCH_SCHEDULED", "Match scheduled",
+                "init:" + m.getId(),
+                null, Map.of("matchId", m.getId().toString(), "roundNumber", m.getRoundNumber(), "positionInRound", m.getPositionInRound(), "status", m.getStatus())
+            );
+        }
     }
 
     /**
@@ -1282,6 +1360,41 @@ public class BracketService {
             "winnerPersonId", winnerPersonId.toString(),
             "divisionComplete", outcome.divisionComplete()
         ));
+
+        UUID divId = bracket.getDivisionId() != null ? bracket.getDivisionId() : bracket.getId();
+        boolean isBracket = TrackerEventClient.isBracketRun(bracket.getBracketType());
+        String winReason = isDq ? "DQ" : (isMedicalForfeit ? "MEDICAL_FORFEIT" : "MATCH_ADVANCED");
+        trackerEventClient.emitMatchHop(
+            orgId, divId, bracket.getId(), isBracket, matchId,
+            "COMPLETED", "COMPLETE", "COMPLETED",
+            null, "SYSTEM", List.of("SYSTEM"),
+            winReason, "Match outcome finalized",
+            "advance:" + matchId + ":" + winnerPersonId,
+            null, Map.of("matchId", matchId.toString(), "winnerPersonId", winnerPersonId.toString(), "winReason", winReason, "status", "COMPLETED")
+        );
+        trackerEventClient.emitBracketHop(
+            orgId, divId, bracket.getId(), "ROUND_ADVANCED", "ADVANCE", bracket.getStatus(),
+            null, "SYSTEM", List.of("SYSTEM"),
+            "ROUND_ADVANCED", "Bracket round progressed",
+            "round:" + matchId + ":" + winnerPersonId,
+            null, Map.of("bracketId", bracket.getId().toString(), "matchId", matchId.toString(), "divisionComplete", outcome.divisionComplete())
+        );
+        if (outcome.divisionComplete()) {
+            trackerEventClient.emitBracketHop(
+                orgId, divId, bracket.getId(), "COMPLETED", "COMPLETE", "COMPLETED",
+                null, "SYSTEM", List.of("SYSTEM"),
+                "BRACKET_COMPLETED", "Bracket completed",
+                "complete:" + bracket.getId(),
+                null, Map.of("bracketId", bracket.getId().toString(), "placementCount", savedResults.size(), "status", "COMPLETED")
+            );
+            trackerEventClient.emitDivisionHop(
+                orgId, divId, "COMPLETED", "COMPLETE", "COMPLETED",
+                null, "SYSTEM", List.of("SYSTEM"),
+                "DIVISION_COMPLETED", "Division completed",
+                "complete:" + bracket.getId(),
+                null, Map.of("divisionId", divId.toString(), "divisionRunId", bracket.getId().toString(), "status", "COMPLETED")
+            );
+        }
 
         return Map.of(
             "bracket", bracket,
@@ -1544,6 +1657,15 @@ public class BracketService {
             "declarationsLocked", true,
             "declarationsLockedAtUtc", now.toString()
         ));
+        UUID lockDivId = divRun.getDivisionId() != null ? divRun.getDivisionId() : divRun.getId();
+        trackerEventClient.emitDivisionHop(
+            orgId, lockDivId, "DECLARATIONS_LOCKED", "ADVANCE", divRun.getStatus(),
+            null, "USER", List.of("OPERATOR"),
+            "DECLARATIONS_LOCKED", "Competitor declarations locked",
+            "decl-lock:" + now.toEpochMilli(),
+            Map.of("declarationsLocked", false),
+            Map.of("divisionRunId", divisionRunId.toString(), "declarationsLocked", true)
+        );
         return buildDeclarationsResponse(divRun, entries, matches);
     }
 
@@ -1598,6 +1720,16 @@ public class BracketService {
             "divisionRunId", divisionRunId.toString(),
             "declarationsLocked", false
         ));
+        UUID unlockDivId = divRun.getDivisionId() != null ? divRun.getDivisionId() : divRun.getId();
+        String unlockReason = reasonCode != null && !reasonCode.isBlank() ? reasonCode.trim() : "PRE_BREAK_UNLOCK";
+        trackerEventClient.emitDivisionHop(
+            orgId, unlockDivId, "DECLARATIONS_UNLOCKED", "ADVANCE", divRun.getStatus(),
+            null, "USER", List.of(isAdmin ? "ADMIN" : "OPERATOR"),
+            unlockReason, "Competitor declarations unlocked",
+            "decl-unlock:" + now.toEpochMilli(),
+            Map.of("declarationsLocked", true),
+            Map.of("divisionRunId", divisionRunId.toString(), "declarationsLocked", false, "reasonCode", unlockReason)
+        );
         return buildDeclarationsResponse(divRun, entries, matches);
     }
 
@@ -1721,6 +1853,21 @@ public class BracketService {
             .build());
 
         populateBracketEntriesAndMatches(orgId, finalsRun, orderedQualifiers, buildOrderedRound1Slots(orderedQualifiers));
+        UUID groupDivId = groupRun.getDivisionId() != null ? groupRun.getDivisionId() : groupRun.getId();
+        trackerEventClient.emitBracketHop(
+            orgId, groupDivId, groupRun.getId(), "ROUND_ADVANCED", "ADVANCE", groupRun.getStatus(),
+            null, "SYSTEM", List.of("SYSTEM"),
+            "TOP_K_ADVANCED", "Top-K qualifiers advanced to finals bracket",
+            "top-k:" + finalsRun.getId(),
+            null, Map.of("sourceBracketId", groupRun.getId().toString(), "finalsBracketId", finalsRun.getId().toString(), "qualifierCount", orderedQualifiers.size())
+        );
+        trackerEventClient.emitBracketHop(
+            orgId, groupDivId, finalsRun.getId(), "GENERATED", "START", finalsRun.getStatus(),
+            null, "SYSTEM", List.of("SYSTEM"),
+            "FINALS_BRACKET_GENERATED", "Finals bracket generated from top-K qualifiers",
+            "init:" + finalsRun.getId(),
+            null, Map.of("bracketId", finalsRun.getId().toString(), "bracketType", finalsRun.getBracketType(), "competitorCount", orderedQualifiers.size())
+        );
         return finalsRun;
     }
 

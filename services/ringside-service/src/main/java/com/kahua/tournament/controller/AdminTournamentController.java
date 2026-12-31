@@ -6,6 +6,7 @@ import com.kahua.tournament.entity.*;
 import com.kahua.tournament.repository.*;
 import com.kahua.tournament.service.EffectiveRulesResolver;
 import com.kahua.tournament.service.TournamentSseService;
+import com.kahua.tournament.service.TrackerEventClient;
 import com.kahua.tournament.security.TournamentTenantUtil;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -41,6 +42,7 @@ public class AdminTournamentController {
     private final ScoreEventRepository scoreEventRepository;
     private final EffectiveRulesResolver effectiveRulesResolver;
     private final TournamentSseService sseService;
+    private final TrackerEventClient trackerEventClient;
     private final ObjectMapper objectMapper;
 
     @GetMapping
@@ -80,6 +82,12 @@ public class AdminTournamentController {
             .ageCutoffDate(parseLocalDate(body.get("ageCutoffDate")))
             .settingsJson(objectMapper.createObjectNode())
             .build());
+        trackerEventClient.emitAudit(
+            orgId, "TOURNAMENT_CONFIG_CHANGED", TrackerEventClient.ENTITY_TOURNAMENT_SETUP,
+            saved.getId().toString(), resolveActorId(auth), "USER", List.of("ADMIN"),
+            "TOURNAMENT_CREATED", "create:" + saved.getId(),
+            null, Map.of("tournamentId", saved.getId().toString(), "status", saved.getStatus())
+        );
         return ResponseEntity.ok(saved);
     }
 
@@ -112,7 +120,18 @@ public class AdminTournamentController {
         }
         if (body.containsKey("ageCutoffDate")) tournament.setAgeCutoffDate(parseLocalDate(body.get("ageCutoffDate")));
         tournament.setUpdatedAtUtc(Instant.now());
-        return ResponseEntity.ok(tournamentRepository.save(tournament));
+        Tournament saved = tournamentRepository.save(tournament);
+        trackerEventClient.emitAudit(
+            orgId, "TOURNAMENT_CONFIG_CHANGED", TrackerEventClient.ENTITY_TOURNAMENT_SETUP,
+            saved.getId().toString(), resolveActorId(auth), "USER", List.of("ADMIN"),
+            "TOURNAMENT_UPDATED", "update:" + saved.getUpdatedAtUtc().toEpochMilli(),
+            null, Map.of("tournamentId", saved.getId().toString(), "status", saved.getStatus())
+        );
+        return ResponseEntity.ok(saved);
+    }
+
+    private static String resolveActorId(Authentication auth) {
+        return auth != null && auth.getName() != null ? auth.getName() : null;
     }
 
     private static UUID parseUuid(Object value) {
@@ -174,6 +193,12 @@ public class AdminTournamentController {
             .assignedOperatorName((String) body.get("assignedOperatorName"))
             .status("IDLE")
             .build());
+        trackerEventClient.emitAudit(
+            orgId, "RING_CONFIG_CHANGED", TrackerEventClient.ENTITY_TOURNAMENT_SETUP,
+            ring.getId().toString(), resolveActorId(auth), "USER", List.of("ADMIN"),
+            "RING_CREATED", "create:" + ring.getId(),
+            null, Map.of("ringId", ring.getId().toString(), "tournamentId", tournamentId.toString(), "displayOrder", ring.getDisplayOrder())
+        );
         return ResponseEntity.ok(ring);
     }
 
@@ -207,6 +232,12 @@ public class AdminTournamentController {
             .scoreboardTemplate(scoreboardTemplate)
             .rulesJson(normalizedRules)
             .build());
+        trackerEventClient.emitAudit(
+            orgId, "TOURNAMENT_CONFIG_CHANGED", TrackerEventClient.ENTITY_TOURNAMENT_SETUP,
+            cfg.getId().toString(), resolveActorId(auth), "USER", List.of("ADMIN"),
+            "EVENT_CONFIG_CREATED", "create:" + cfg.getId(),
+            null, Map.of("eventConfigId", cfg.getId().toString(), "scoringEngineType", cfg.getScoringEngineType(), "scoreboardTemplate", cfg.getScoreboardTemplate())
+        );
         return ResponseEntity.ok(cfg);
     }
 
@@ -232,7 +263,14 @@ public class AdminTournamentController {
             ));
         }
         cfg.setUpdatedAtUtc(Instant.now());
-        return ResponseEntity.ok(eventConfigRepository.save(cfg));
+        EventConfig saved = eventConfigRepository.save(cfg);
+        trackerEventClient.emitAudit(
+            orgId, "TOURNAMENT_CONFIG_CHANGED", TrackerEventClient.ENTITY_TOURNAMENT_SETUP,
+            saved.getId().toString(), resolveActorId(auth), "USER", List.of("ADMIN"),
+            "EVENT_CONFIG_UPDATED", "update:" + saved.getUpdatedAtUtc().toEpochMilli(),
+            null, Map.of("eventConfigId", saved.getId().toString(), "scoringEngineType", saved.getScoringEngineType(), "scoreboardTemplate", saved.getScoreboardTemplate())
+        );
+        return ResponseEntity.ok(saved);
     }
 
     @PostMapping("/{tournamentId}/divisions/{divisionRunId}/assign-ring")
@@ -252,7 +290,20 @@ public class AdminTournamentController {
             div.setSequenceOrder(((Number) body.get("sequenceOrder")).intValue());
         }
         div.setUpdatedAtUtc(Instant.now());
-        return ResponseEntity.ok(divisionRunRepository.save(div));
+        DivisionRun saved = divisionRunRepository.save(div);
+        UUID divisionExternalId = saved.getDivisionId() != null ? saved.getDivisionId() : saved.getId();
+        Map<String, Object> afterMap = new java.util.LinkedHashMap<>();
+        afterMap.put("divisionRunId", saved.getId().toString());
+        afterMap.put("sequenceOrder", saved.getSequenceOrder());
+        if (saved.getRingId() != null) afterMap.put("ringId", saved.getRingId().toString());
+        trackerEventClient.emitDivisionHop(
+            orgId, divisionExternalId, "ASSIGNED_TO_RING", "ADVANCE", saved.getStatus(),
+            resolveActorId(auth), "USER", List.of("ADMIN"),
+            "RING_ASSIGNMENT", "Division assigned to ring",
+            "ring:" + saved.getUpdatedAtUtc().toEpochMilli(),
+            null, afterMap
+        );
+        return ResponseEntity.ok(saved);
     }
 
     @PostMapping("/{tournamentId}/divisions/{divisionRunId}/event-config")
@@ -274,7 +325,20 @@ public class AdminTournamentController {
             .orElseThrow(() -> new IllegalArgumentException("EventConfig not found"));
         div.setEventConfigId(configId);
         div.setUpdatedAtUtc(Instant.now());
-        return ResponseEntity.ok(divisionRunRepository.save(div));
+        DivisionRun saved = divisionRunRepository.save(div);
+        UUID divisionExternalId = saved.getDivisionId() != null ? saved.getDivisionId() : saved.getId();
+        Map<String, Object> afterMap = new java.util.LinkedHashMap<>();
+        afterMap.put("divisionRunId", saved.getId().toString());
+        afterMap.put("sequenceOrder", saved.getSequenceOrder());
+        if (saved.getRingId() != null) afterMap.put("ringId", saved.getRingId().toString());
+        trackerEventClient.emitDivisionHop(
+            orgId, divisionExternalId, "ASSIGNED_TO_RING", "ADVANCE", saved.getStatus(),
+            resolveActorId(auth), "USER", List.of("ADMIN"),
+            "RING_ASSIGNMENT", "Division assigned to ring",
+            "ring:" + saved.getUpdatedAtUtc().toEpochMilli(),
+            null, afterMap
+        );
+        return ResponseEntity.ok(saved);
     }
 
     @GetMapping({
@@ -411,6 +475,14 @@ public class AdminTournamentController {
                 effective
             ));
         }
+        if (!responses.isEmpty()) {
+            trackerEventClient.emitAudit(
+                orgId, "BULK_RULE_OVERRIDE_APPLIED", TrackerEventClient.ENTITY_TOURNAMENT_RULES,
+                tournamentId.toString(), resolveActorId(auth), "USER", List.of("ADMIN"),
+                "BULK_RULE_OVERRIDE", "bulk:" + responses.size() + ":" + Instant.now().toEpochMilli(),
+                null, Map.of("tournamentId", tournamentId.toString(), "divisionRunCount", responses.size(), "mode", replaceMode ? "REPLACE" : "MERGE")
+            );
+        }
         return ResponseEntity.ok(responses);
     }
 
@@ -502,6 +574,15 @@ public class AdminTournamentController {
             .createdAtUtc(now)
             .build());
         sseService.broadcast(auditEvent);
+
+        UUID divisionExternalId = saved.getDivisionId() != null ? saved.getDivisionId() : saved.getId();
+        trackerEventClient.emitDivisionHop(
+            orgId, divisionExternalId, "EMERGENCY_RULE_OVERRIDE", "ADVANCE", saved.getStatus(),
+            resolveActorId(auth), "USER", List.of("ADMIN"),
+            request.reasonCode().trim(), "Emergency rule override applied",
+            "override:" + auditEvent.getId(),
+            null, Map.of("divisionRunId", saved.getId().toString(), "reasonCode", request.reasonCode().trim(), "rulesLocked", true)
+        );
 
         return ResponseEntity.ok(new EffectiveRulesResponse(
             saved.getDivisionId(),

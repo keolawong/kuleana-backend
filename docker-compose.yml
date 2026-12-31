@@ -70,6 +70,7 @@ services:
       SPRING_FLYWAY_SCHEMAS: "auth"
       SPRING_FLYWAY_DEFAULT_SCHEMA: "auth"
       SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER: ${DB_AUTH_APP_USER:-${DB_APP_USER:?set DB_AUTH_APP_USER or DB_APP_USER in .env}}
+      TRACKER_BASE_URL: ${TRACKER_BASE_URL:-http://tracker-service:8082}
     healthcheck:
       <<: *healthcheck-defaults
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8081/actuator/health || exit 1"]
@@ -105,6 +106,7 @@ services:
       SPRING_FLYWAY_SCHEMAS: "tracker"
       SPRING_FLYWAY_DEFAULT_SCHEMA: "tracker"
       SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER: ${DB_TRACKER_APP_USER:-${DB_APP_USER:?set DB_TRACKER_APP_USER or DB_APP_USER in .env}}
+      AUDIT_IP_HMAC_KEY: ${AUDIT_IP_HMAC_KEY:-dev-local-audit-ip-hmac-key-change-me}
     healthcheck:
       <<: *healthcheck-defaults
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8082/actuator/health || exit 1"]
@@ -140,6 +142,7 @@ services:
       SPRING_FLYWAY_SCHEMAS: "asset"
       SPRING_FLYWAY_DEFAULT_SCHEMA: "asset"
       SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER: ${DB_ASSET_APP_USER:-${DB_APP_USER:?set DB_ASSET_APP_USER or DB_APP_USER in .env}}
+      TRACKER_BASE_URL: ${TRACKER_BASE_URL:-http://tracker-service:8082}
     healthcheck:
       <<: *healthcheck-defaults
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8083/actuator/health || exit 1"]
@@ -177,6 +180,7 @@ services:
       SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER: ${DB_INTAKE_APP_USER:-${DB_APP_USER:?set DB_INTAKE_APP_USER or DB_APP_USER in .env}}
       RINGSIDE_BASE_URL: http://ringside-service:8085
       ASSETS_BASE_URL: http://assets-service:8083
+      TRACKER_BASE_URL: ${TRACKER_BASE_URL:-http://tracker-service:8082}
     healthcheck:
       <<: *healthcheck-defaults
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8084/actuator/health/readiness || exit 1"]
@@ -215,6 +219,7 @@ services:
       SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER: ${DB_RINGSIDE_APP_USER:-${DB_APP_USER:?set DB_RINGSIDE_APP_USER or DB_APP_USER in .env}}
       TOURNAMENT_MODE: ${TOURNAMENT_MODE:-CLOUD}
       REGISTRATION_BASE_URL: http://intake-service:8084
+      TRACKER_BASE_URL: ${TRACKER_BASE_URL:-http://tracker-service:8082}
     healthcheck:
       <<: *healthcheck-defaults
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8085/actuator/health/readiness || exit 1"]

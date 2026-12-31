@@ -7,6 +7,7 @@ import com.kahua.tournament.service.BracketService;
 import com.kahua.tournament.service.EffectiveRulesResolver;
 import com.kahua.tournament.service.ScoreMutationService;
 import com.kahua.tournament.service.TournamentSseService;
+import com.kahua.tournament.service.TrackerEventClient;
 import com.kahua.tournament.security.TournamentTenantUtil;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -43,6 +44,7 @@ public class OperatorRingController {
     private final EffectiveRulesResolver effectiveRulesResolver;
     private final ScoreMutationService scoreMutationService;
     private final TournamentSseService sseService;
+    private final TrackerEventClient trackerEventClient;
     private final ObjectMapper objectMapper;
 
     @GetMapping("/{tournamentId}/rings/{ringId}")
@@ -167,6 +169,17 @@ public class OperatorRingController {
             match.setUpdatedAtUtc(Instant.now());
             match = matchOrHeatRepository.save(match);
         }
+        DivisionRun divRun = divisionRunRepository.findByIdAndOrgId(match.getDivisionRunId(), orgId).orElse(null);
+        UUID divId = divRun != null && divRun.getDivisionId() != null ? divRun.getDivisionId() : match.getDivisionRunId();
+        boolean isBracket = divRun == null || TrackerEventClient.isBracketRun(divRun.getBracketType());
+        trackerEventClient.emitMatchHop(
+            orgId, divId, match.getDivisionRunId(), isBracket, match.getId(),
+            "LOADED_ON_RING", "ADVANCE", match.getStatus(),
+            auth != null ? auth.getName() : null, "USER", List.of("OPERATOR"),
+            "MATCH_LOADED_ON_RING", "Match loaded onto ring",
+            "load:" + ringId + ":" + match.getUpdatedAtUtc().toEpochMilli(),
+            null, Map.of("matchId", match.getId().toString(), "ringId", ringId.toString(), "status", match.getStatus())
+        );
         return ResponseEntity.ok(match);
     }
 
@@ -208,8 +221,21 @@ public class OperatorRingController {
         UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         CompetitorEntry entry = competitorEntryRepository.findByIdAndOrgId(competitorId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Competitor not found"));
-        entry.setStatus(body.getOrDefault("status", entry.getStatus()));
-        return ResponseEntity.ok(competitorEntryRepository.save(entry));
+        String previousStatus = entry.getStatus();
+        String newStatus = body.getOrDefault("status", entry.getStatus());
+        entry.setStatus(newStatus);
+        CompetitorEntry saved = competitorEntryRepository.save(entry);
+        DivisionRun divRun = divisionRunRepository.findByIdAndOrgId(saved.getDivisionRunId(), orgId).orElse(null);
+        UUID divId = divRun != null && divRun.getDivisionId() != null ? divRun.getDivisionId() : saved.getDivisionRunId();
+        trackerEventClient.emitDivisionHop(
+            orgId, divId, "COMPETITOR_STATUS_OVERRIDDEN", "ADVANCE", divRun != null ? divRun.getStatus() : null,
+            auth != null ? auth.getName() : null, "USER", List.of("OPERATOR"),
+            "COMPETITOR_STATUS_OVERRIDE", "Competitor status overridden",
+            "comp:" + saved.getId() + ":" + newStatus,
+            previousStatus != null ? Map.of("status", previousStatus) : null,
+            Map.of("competitorId", saved.getId().toString(), "status", newStatus, "divisionRunId", saved.getDivisionRunId().toString())
+        );
+        return ResponseEntity.ok(saved);
     }
 
     @PostMapping("/{tournamentId}/rings/{ringId}/start-division/{divisionRunId}")
@@ -249,6 +275,15 @@ public class OperatorRingController {
         ringRepository.save(ring);
 
         bracketService.ensureMatchesForDivisionRun(orgId, div.getId());
+
+        UUID divId = div.getDivisionId() != null ? div.getDivisionId() : div.getId();
+        trackerEventClient.emitDivisionHop(
+            orgId, divId, "STARTED_RULES_LOCKED", "ADVANCE", div.getStatus(),
+            auth != null ? auth.getName() : null, "USER", List.of("OPERATOR"),
+            "DIVISION_STARTED", "Division started and rules locked",
+            "start:" + div.getId() + ":" + (div.getRulesLockedAtUtc() != null ? div.getRulesLockedAtUtc().toEpochMilli() : div.getUpdatedAtUtc().toEpochMilli()),
+            null, Map.of("divisionRunId", div.getId().toString(), "ringId", ring.getId().toString(), "rulesLocked", true, "status", div.getStatus())
+        );
 
         return ResponseEntity.ok(div);
     }

@@ -59,6 +59,7 @@ class IntakeIntegrationServiceSyncTest {
             mock(DivisionAssignmentService.class),
             mock(DivisionAssignmentRepository.class),
             mock(BracketService.class),
+            mock(TrackerEventClient.class),
             builder,
             new ObjectMapper()
         );

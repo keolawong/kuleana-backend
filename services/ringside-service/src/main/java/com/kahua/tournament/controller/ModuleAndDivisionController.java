@@ -12,6 +12,7 @@ import com.kahua.tournament.repository.TournamentModuleRepository;
 import com.kahua.tournament.service.BracketService;
 import com.kahua.tournament.service.DivisionService;
 import com.kahua.tournament.service.EffectiveRulesResolver;
+import com.kahua.tournament.service.TrackerEventClient;
 import com.kahua.tournament.security.TournamentTenantUtil;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -42,6 +43,7 @@ public class ModuleAndDivisionController {
     private final DivisionService divisionService;
     private final BracketService bracketService;
     private final EffectiveRulesResolver effectiveRulesResolver;
+    private final TrackerEventClient trackerEventClient;
     private final ObjectMapper objectMapper;
 
     @GetMapping("/{tournamentId}/modules")
@@ -63,7 +65,7 @@ public class ModuleAndDivisionController {
     ) {
         UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         String name = (String) body.get("name");
-        return ResponseEntity.ok(moduleRepository.save(TournamentModule.builder()
+        TournamentModule saved = moduleRepository.save(TournamentModule.builder()
             .orgId(orgId)
             .tournamentId(tournamentId)
             .eventConfigId(parseUuid(body.get("eventConfigId")))
@@ -72,7 +74,14 @@ public class ModuleAndDivisionController {
             .displayName((String) body.getOrDefault("displayName", name))
             .bracketType((String) body.getOrDefault("bracketType", "SINGLE_ELIMINATION"))
             .isActive(!Boolean.FALSE.equals(body.get("isActive")))
-            .build()));
+            .build());
+        trackerEventClient.emitAudit(
+            orgId, "MODULE_CONFIG_CHANGED", TrackerEventClient.ENTITY_TOURNAMENT_SETUP,
+            saved.getId().toString(), auth != null ? auth.getName() : null, "USER", List.of("ADMIN"),
+            "MODULE_CREATED", "create:" + saved.getId(),
+            null, Map.of("moduleId", saved.getId().toString(), "tournamentId", tournamentId.toString(), "bracketType", saved.getBracketType())
+        );
+        return ResponseEntity.ok(saved);
     }
 
     @PutMapping("/modules/{moduleId}")
@@ -91,7 +100,14 @@ public class ModuleAndDivisionController {
         if (body.containsKey("eventConfigId")) module.setEventConfigId(parseUuid(body.get("eventConfigId")));
         if (body.containsKey("isActive")) module.setActive(Boolean.TRUE.equals(body.get("isActive")));
         module.setUpdatedAtUtc(Instant.now());
-        return ResponseEntity.ok(moduleRepository.save(module));
+        TournamentModule saved = moduleRepository.save(module);
+        trackerEventClient.emitAudit(
+            orgId, "MODULE_CONFIG_CHANGED", TrackerEventClient.ENTITY_TOURNAMENT_SETUP,
+            saved.getId().toString(), auth != null ? auth.getName() : null, "USER", List.of("ADMIN"),
+            "MODULE_UPDATED", "update:" + saved.getUpdatedAtUtc().toEpochMilli(),
+            null, Map.of("moduleId", saved.getId().toString(), "tournamentId", saved.getTournamentId().toString(), "bracketType", saved.getBracketType())
+        );
+        return ResponseEntity.ok(saved);
     }
 
     @GetMapping("/{tournamentId}/divisions")
@@ -120,6 +136,12 @@ public class ModuleAndDivisionController {
     ) {
         UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Division saved = divisionRepository.save(buildDivisionFromMap(orgId, body));
+        trackerEventClient.emitDivisionHop(
+            orgId, saved.getId(), "CREATED", "START", "CREATED",
+            auth != null ? auth.getName() : null, "USER", List.of("ADMIN"),
+            "DIVISION_CREATED", "Division created", "init:" + saved.getId(),
+            null, Map.of("divisionId", saved.getId().toString(), "moduleId", saved.getModuleId().toString(), "tournamentId", tournamentId.toString())
+        );
         bracketService.syncBracketsForDivisions(orgId, List.of(saved));
         return ResponseEntity.ok(saved);
     }
@@ -144,6 +166,14 @@ public class ModuleAndDivisionController {
             toSave.add(buildDivisionFromMap(orgId, item));
         }
         List<Division> saved = divisionRepository.saveAll(toSave);
+        for (Division div : saved) {
+            trackerEventClient.emitDivisionHop(
+                orgId, div.getId(), "CREATED", "START", "CREATED",
+                auth != null ? auth.getName() : null, "USER", List.of("ADMIN"),
+                "DIVISION_CREATED", "Division created", "init:" + div.getId(),
+                null, Map.of("divisionId", div.getId().toString(), "moduleId", div.getModuleId().toString(), "tournamentId", tournamentId.toString())
+            );
+        }
         bracketService.syncBracketsForDivisions(orgId, saved);
         return ResponseEntity.ok(saved);
     }
@@ -277,6 +307,15 @@ public class ModuleAndDivisionController {
                 null,
                 effective
             ));
+        }
+
+        if (!responses.isEmpty()) {
+            trackerEventClient.emitAudit(
+                orgId, "BULK_RULE_OVERRIDE_APPLIED", TrackerEventClient.ENTITY_TOURNAMENT_RULES,
+                tournamentId.toString(), auth != null ? auth.getName() : null, "USER", List.of("ADMIN"),
+                "BULK_RULE_OVERRIDE", "bulk-div:" + responses.size() + ":" + Instant.now().toEpochMilli(),
+                null, Map.of("tournamentId", tournamentId.toString(), "divisionCount", responses.size(), "mode", replaceMode ? "REPLACE" : "MERGE")
+            );
         }
 
         return ResponseEntity.ok(responses);
