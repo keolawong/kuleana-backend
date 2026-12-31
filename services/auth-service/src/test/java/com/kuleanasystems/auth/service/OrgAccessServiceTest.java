@@ -7,6 +7,7 @@ import com.kuleanasystems.auth.entity.SubAppEntity;
 import com.kuleanasystems.auth.entity.User;
 import com.kuleanasystems.auth.entity.UserAccessGroup;
 import com.kuleanasystems.auth.repository.*;
+import com.kuleanasystems.auth.tracker.AuthTrackerEmitter;
 import com.kuleanasystems.security.context.OrgContext;
 import com.kuleanasystems.security.model.AccessTier;
 import com.kuleanasystems.security.model.PlatformRole;
@@ -53,7 +54,7 @@ class OrgAccessServiceTest {
                 orgRepo, userRepo, subAppRepo, orgSubAppRepo,
                 accessGroupRepo, userAccessGroupRepo, groupAppAccessRepo, groupAssetPermRepo,
                 mock(EffectiveAccessService.class), mock(UserTokenRevocationChecker.class),
-                mock(AuditLogService.class), new BCryptPasswordEncoder()
+                mock(AuditLogService.class), mock(AuthTrackerEmitter.class), new BCryptPasswordEncoder()
         );
     }
 

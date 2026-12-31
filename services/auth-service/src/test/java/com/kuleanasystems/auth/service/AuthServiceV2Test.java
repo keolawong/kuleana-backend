@@ -9,6 +9,7 @@ import com.kuleanasystems.auth.repository.OrganizationRepository;
 import com.kuleanasystems.auth.repository.RefreshTokenRepository;
 import com.kuleanasystems.auth.repository.UserAccessGroupRepository;
 import com.kuleanasystems.auth.repository.UserRepository;
+import com.kuleanasystems.auth.tracker.AuthTrackerEmitter;
 import com.kuleanasystems.security.context.OrgContext;
 import com.kuleanasystems.security.jwt.JwtTokenProvider;
 import com.kuleanasystems.security.jwt.RsaKeyProvider;
@@ -44,6 +45,7 @@ class AuthServiceV2Test {
     private RefreshTokenRepository refreshRepo;
     private EffectiveAccessService effectiveAccessService;
     private AuditLogService auditLogService;
+    private AuthTrackerEmitter trackerEmitter;
     private JwtTokenProvider jwtTokenProvider;
     private PasswordEncoder passwordEncoder;
     private AuthService authService;
@@ -55,6 +57,7 @@ class AuthServiceV2Test {
         refreshRepo = mock(RefreshTokenRepository.class);
         effectiveAccessService = mock(EffectiveAccessService.class);
         auditLogService = mock(AuditLogService.class);
+        trackerEmitter = mock(AuthTrackerEmitter.class);
         jwtTokenProvider = new JwtTokenProvider(new RsaKeyProvider(), Duration.ofMinutes(15));
         passwordEncoder = new BCryptPasswordEncoder();
         AccessGroupRepository accessGroupRepo = mock(AccessGroupRepository.class);
@@ -63,7 +66,7 @@ class AuthServiceV2Test {
         authService = new AuthService(
                 userRepo, orgRepo, accessGroupRepo, userAccessGroupRepo,
                 refreshRepo, effectiveAccessService, captchaVerificationService,
-                auditLogService, jwtTokenProvider, passwordEncoder
+                auditLogService, trackerEmitter, jwtTokenProvider, passwordEncoder
         );
         when(refreshRepo.save(any(RefreshToken.class))).thenAnswer(inv -> inv.getArgument(0));
     }
@@ -104,6 +107,7 @@ class AuthServiceV2Test {
         assertThat(resp.getHeader(HttpHeaders.SET_COOKIE)).contains("kule_refresh=").contains("HttpOnly");
         verify(auditLogService).record(eq(userId), eq("alice"), eq("LOGIN"), isNull(), eq(orgId),
                 eq("USER"), eq(userId), eq(false), isNull(), isNull(), isNull(), any());
+        verifyNoInteractions(trackerEmitter);
     }
 
     @Test
@@ -182,6 +186,7 @@ class AuthServiceV2Test {
         verify(auditLogService).record(eq(userId), eq("super"), eq("ACT_AS_START"),
                 isNull(), eq(targetOrg), eq("ORGANIZATION"), eq(targetOrg),
                 eq(true), eq("Support ticket #123"), isNull(), isNull(), any());
+        verify(trackerEmitter).emitActAsStarted(targetOrg, userId);
     }
 
     @Test
@@ -225,6 +230,7 @@ class AuthServiceV2Test {
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("reuse detected");
         assertThat(siblingActive.getRevokedAt()).isNotNull();
+        verify(trackerEmitter).emitTokenReuseRevocation(eq(orgId), eq(userId), eq(revoked.getId()), eq(familyId), eq(1));
 
         // Expired act-as token is rejected
         String raw2 = "expired-act-as";
@@ -259,6 +265,7 @@ class AuthServiceV2Test {
 
         assertThat(user.getFailedLoginAttempts()).isEqualTo(5);
         assertThat(user.getAccountLockedUntil()).isNotNull().isAfter(OffsetDateTime.now(ZoneOffset.UTC));
+        verify(trackerEmitter).emitAccountLocked(isNull(), eq(user.getId()), eq(5), eq(1));
     }
 
     private static String sha256(String value) {

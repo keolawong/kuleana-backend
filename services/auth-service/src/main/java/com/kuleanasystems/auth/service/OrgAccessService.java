@@ -4,6 +4,7 @@ import com.kuleanasystems.auth.dto.AccessDtos;
 import com.kuleanasystems.auth.dto.AuthDtos;
 import com.kuleanasystems.auth.entity.*;
 import com.kuleanasystems.auth.repository.*;
+import com.kuleanasystems.auth.tracker.AuthTrackerEmitter;
 import com.kuleanasystems.security.context.OrgContext;
 import com.kuleanasystems.security.model.AccessLevel;
 import com.kuleanasystems.security.model.AccessTier;
@@ -37,6 +38,7 @@ public class OrgAccessService {
     private final EffectiveAccessService effectiveAccessService;
     private final UserTokenRevocationChecker tokenRevocationChecker;
     private final AuditLogService auditLogService;
+    private final AuthTrackerEmitter trackerEmitter;
     private final PasswordEncoder passwordEncoder;
 
     @Transactional(readOnly = true)
@@ -130,6 +132,7 @@ public class OrgAccessService {
         auditLogService.record(ctx.userId(), ctx.username(), "USER_CREATE",
                 orgId, orgId, "USER", user.getId(), ctx.superAdmin(), null, null,
                 Map.of("username", username, "groupIds", groupIds), httpReq);
+        trackerEmitter.emitUserCreated(orgId, user.getId(), ctx.userId(), false, groupIds, "ADMIN_CREATE");
 
         return new AccessDtos.OrgUserResponse(user.getId(), user.getUsername(), user.getDisplayName(), user.getStatus(), assigned);
     }
@@ -186,6 +189,7 @@ public class OrgAccessService {
                 orgId, orgId, "USER", userId, ctx.superAdmin(), null,
                 Map.of("groupIds", currentOrgMemberships),
                 Map.of("groupIds", targetGroupIds), httpReq);
+        trackerEmitter.emitUserGroupsUpdated(orgId, userId, ctx.userId(), toAdd, toRemove, targetGroupIds);
     }
 
     @Transactional(readOnly = true)
@@ -299,6 +303,12 @@ public class OrgAccessService {
                 orgId, orgId, "GROUP", groupId, ctx.superAdmin(), null,
                 Map.of("userIds", currentUserIds),
                 Map.of("userIds", targetUserIds), httpReq);
+        for (UUID addedUid : toAdd) {
+            trackerEmitter.emitUserGroupsUpdated(orgId, addedUid, ctx.userId(), List.of(groupId), List.of(), null);
+        }
+        for (UUID removedUid : toRemove) {
+            trackerEmitter.emitUserGroupsUpdated(orgId, removedUid, ctx.userId(), List.of(), List.of(groupId), null);
+        }
     }
 
     @Transactional
@@ -399,6 +409,8 @@ public class OrgAccessService {
         auditLogService.record(ctx.userId(), ctx.username(), "GROUP_CREATE",
                 orgId, orgId, "GROUP", grp.getId(), ctx.superAdmin(), null, null,
                 Map.of("slug", grp.getSlug(), "displayName", grp.getDisplayName()), httpReq);
+        trackerEmitter.emitGroupAudit(orgId, ctx.userId(), "GROUP_CREATED", grp.getId(), null,
+                Map.of("idpProvider", grp.getIdpProvider(), "isActive", Boolean.TRUE.equals(grp.getIsActive())));
         return toGroupResponse(grp, 0);
     }
 
@@ -419,6 +431,8 @@ public class OrgAccessService {
                     "Only Kule Super Admin may modify externalGroupId mappings.");
         }
 
+        boolean prevActive = Boolean.TRUE.equals(grp.getIsActive());
+        String prevIdp = grp.getIdpProvider();
         grp.setSlug(req.slug().trim().toLowerCase());
         grp.setDisplayName(req.displayName().trim());
         grp.setDescription(req.description());
@@ -431,6 +445,9 @@ public class OrgAccessService {
         auditLogService.record(ctx.userId(), ctx.username(), "GROUP_UPDATE",
                 orgId, orgId, "GROUP", grp.getId(), ctx.superAdmin(), null, null,
                 Map.of("slug", grp.getSlug(), "isActive", grp.getIsActive()), httpReq);
+        trackerEmitter.emitGroupAudit(orgId, ctx.userId(), "GROUP_UPDATED", grp.getId(),
+                Map.of("idpProvider", prevIdp != null ? prevIdp : "LOCAL", "isActive", prevActive),
+                Map.of("idpProvider", grp.getIdpProvider(), "isActive", Boolean.TRUE.equals(grp.getIsActive())));
         return toGroupResponse(grp, userAccessGroupRepo.countByGroupId(grp.getId()));
     }
 
@@ -449,6 +466,8 @@ public class OrgAccessService {
         auditLogService.record(ctx.userId(), ctx.username(), "GROUP_DELETE",
                 orgId, orgId, "GROUP", groupId, ctx.superAdmin(), null,
                 Map.of("slug", grp.getSlug()), null, httpReq);
+        trackerEmitter.emitGroupAudit(orgId, ctx.userId(), "GROUP_DELETED", groupId,
+                Map.of("isActive", Boolean.TRUE.equals(grp.getIsActive())), null);
     }
 
     @Transactional(readOnly = true)
@@ -514,6 +533,9 @@ public class OrgAccessService {
 
         auditLogService.record(ctx.userId(), ctx.username(), "GROUP_APPS_UPDATED",
                 orgId, orgId, "GROUP", groupId, ctx.superAdmin(), null, null, requestedAccessTierByCode, httpReq);
+        Map<String, Object> tierMatrix = new LinkedHashMap<>();
+        requestedAccessTierByCode.forEach((k, v) -> tierMatrix.put(k, v.name()));
+        trackerEmitter.emitSubAppTierMatrixUpdated(orgId, ctx.userId(), groupId.toString(), tierMatrix);
     }
 
     @Transactional(readOnly = true)
@@ -557,6 +579,7 @@ public class OrgAccessService {
 
         auditLogService.record(ctx.userId(), ctx.username(), "GROUP_ASSETS_UPDATED",
                 orgId, orgId, "GROUP", groupId, ctx.superAdmin(), null, null, req.permissions(), httpReq);
+        trackerEmitter.emitAssetPermissionUpdated(orgId, ctx.userId(), groupId, subApp.getCode(), req.permissions().size());
     }
 
     @Transactional(readOnly = true)
