@@ -82,6 +82,13 @@ public class AdminTournamentController {
             .ageCutoffDate(parseLocalDate(body.get("ageCutoffDate")))
             .settingsJson(objectMapper.createObjectNode())
             .build());
+        trackerEventClient.emitTournamentHop(
+            orgId, saved.getId(), "CREATED", "START", saved.getStatus(),
+            resolveActorId(auth), "USER", List.of("ADMIN"),
+            "TOURNAMENT_CREATED", "Tournament created",
+            "create:" + saved.getId(),
+            null, Map.of("tournamentId", saved.getId().toString(), "status", saved.getStatus())
+        );
         trackerEventClient.emitAudit(
             orgId, "TOURNAMENT_CONFIG_CHANGED", TrackerEventClient.ENTITY_TOURNAMENT_SETUP,
             saved.getId().toString(), resolveActorId(auth), "USER", List.of("ADMIN"),
@@ -101,6 +108,7 @@ public class AdminTournamentController {
         UUID orgId = TournamentTenantUtil.resolveEffectiveOrgId(orgIdHeader);
         Tournament tournament = tournamentRepository.findByIdAndOrgId(tournamentId, orgId)
             .orElseThrow(() -> new IllegalArgumentException("Tournament not found"));
+        String previousStatus = tournament.getStatus();
         if (body.containsKey("name")) tournament.setName((String) body.get("name"));
         if (body.containsKey("description")) tournament.setDescription((String) body.get("description"));
         if (body.containsKey("location")) tournament.setLocation((String) body.get("location"));
@@ -121,6 +129,43 @@ public class AdminTournamentController {
         if (body.containsKey("ageCutoffDate")) tournament.setAgeCutoffDate(parseLocalDate(body.get("ageCutoffDate")));
         tournament.setUpdatedAtUtc(Instant.now());
         Tournament saved = tournamentRepository.save(tournament);
+        String newStatus = saved.getStatus();
+        boolean statusChanged = newStatus != null && !newStatus.equalsIgnoreCase(previousStatus);
+        String stepKey = "CONFIGURED";
+        String hopAction = "ADVANCE";
+        String reasonCode = "TOURNAMENT_UPDATED";
+        String summary = "Tournament configuration updated";
+        if (statusChanged) {
+            String normalizedStatus = newStatus.trim().toUpperCase(java.util.Locale.ROOT);
+            if ("IN_PROGRESS".equals(normalizedStatus) || "ACTIVE".equals(normalizedStatus)
+                || "STARTED".equals(normalizedStatus) || "LIVE".equals(normalizedStatus)) {
+                stepKey = "STARTED";
+                reasonCode = "TOURNAMENT_STARTED";
+                summary = "Tournament started";
+            } else if ("COMPLETED".equals(normalizedStatus) || "FINISHED".equals(normalizedStatus)
+                || "FINALIZED".equals(normalizedStatus) || "ARCHIVED".equals(normalizedStatus)) {
+                stepKey = "COMPLETED";
+                hopAction = "COMPLETE";
+                reasonCode = "TOURNAMENT_COMPLETED";
+                summary = "Tournament completed";
+            }
+        }
+        Map<String, Object> beforeMap = previousStatus != null ? Map.of("status", previousStatus) : null;
+        Map<String, Object> afterMap = new java.util.LinkedHashMap<>();
+        afterMap.put("tournamentId", saved.getId().toString());
+        if (newStatus != null) afterMap.put("status", newStatus);
+        afterMap.put("defaultMatchDurationInMinutes", saved.getDefaultMatchDurationInMinutes());
+        if (saved.getOperationId() != null) afterMap.put("operationId", saved.getOperationId().toString());
+        if (saved.getSourceFormId() != null) afterMap.put("sourceFormId", saved.getSourceFormId().toString());
+        if (saved.getEventTimezone() != null) afterMap.put("eventTimezone", saved.getEventTimezone());
+        if (saved.getAgeCutoffStrategy() != null) afterMap.put("ageCutoffStrategy", saved.getAgeCutoffStrategy());
+        trackerEventClient.emitTournamentHop(
+            orgId, saved.getId(), stepKey, hopAction, newStatus,
+            resolveActorId(auth), "USER", List.of("ADMIN"),
+            reasonCode, summary,
+            "update:" + saved.getUpdatedAtUtc().toEpochMilli(),
+            beforeMap, afterMap
+        );
         trackerEventClient.emitAudit(
             orgId, "TOURNAMENT_CONFIG_CHANGED", TrackerEventClient.ENTITY_TOURNAMENT_SETUP,
             saved.getId().toString(), resolveActorId(auth), "USER", List.of("ADMIN"),
@@ -296,8 +341,9 @@ public class AdminTournamentController {
         afterMap.put("divisionRunId", saved.getId().toString());
         afterMap.put("sequenceOrder", saved.getSequenceOrder());
         if (saved.getRingId() != null) afterMap.put("ringId", saved.getRingId().toString());
+        UUID divTournamentId = saved.getTournamentId() != null ? saved.getTournamentId() : tournamentId;
         trackerEventClient.emitDivisionHop(
-            orgId, divisionExternalId, "ASSIGNED_TO_RING", "ADVANCE", saved.getStatus(),
+            orgId, divTournamentId, divisionExternalId, "ASSIGNED_TO_RING", "ADVANCE", saved.getStatus(),
             resolveActorId(auth), "USER", List.of("ADMIN"),
             "RING_ASSIGNMENT", "Division assigned to ring",
             "ring:" + saved.getUpdatedAtUtc().toEpochMilli(),
@@ -331,8 +377,9 @@ public class AdminTournamentController {
         afterMap.put("divisionRunId", saved.getId().toString());
         afterMap.put("sequenceOrder", saved.getSequenceOrder());
         if (saved.getRingId() != null) afterMap.put("ringId", saved.getRingId().toString());
+        UUID divTournamentId = saved.getTournamentId() != null ? saved.getTournamentId() : tournamentId;
         trackerEventClient.emitDivisionHop(
-            orgId, divisionExternalId, "ASSIGNED_TO_RING", "ADVANCE", saved.getStatus(),
+            orgId, divTournamentId, divisionExternalId, "ASSIGNED_TO_RING", "ADVANCE", saved.getStatus(),
             resolveActorId(auth), "USER", List.of("ADMIN"),
             "RING_ASSIGNMENT", "Division assigned to ring",
             "ring:" + saved.getUpdatedAtUtc().toEpochMilli(),
@@ -576,8 +623,9 @@ public class AdminTournamentController {
         sseService.broadcast(auditEvent);
 
         UUID divisionExternalId = saved.getDivisionId() != null ? saved.getDivisionId() : saved.getId();
+        UUID divTournamentId = saved.getTournamentId() != null ? saved.getTournamentId() : tournamentId;
         trackerEventClient.emitDivisionHop(
-            orgId, divisionExternalId, "EMERGENCY_RULE_OVERRIDE", "ADVANCE", saved.getStatus(),
+            orgId, divTournamentId, divisionExternalId, "EMERGENCY_RULE_OVERRIDE", "ADVANCE", saved.getStatus(),
             resolveActorId(auth), "USER", List.of("ADMIN"),
             request.reasonCode().trim(), "Emergency rule override applied",
             "override:" + auditEvent.getId(),

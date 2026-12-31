@@ -1388,7 +1388,7 @@ public class BracketService {
                 null, Map.of("bracketId", bracket.getId().toString(), "placementCount", savedResults.size(), "status", "COMPLETED")
             );
             trackerEventClient.emitDivisionHop(
-                orgId, divId, "COMPLETED", "COMPLETE", "COMPLETED",
+                orgId, bracket.getTournamentId(), divId, "COMPLETED", "COMPLETE", "COMPLETED",
                 null, "SYSTEM", List.of("SYSTEM"),
                 "DIVISION_COMPLETED", "Division completed",
                 "complete:" + bracket.getId(),
@@ -1659,7 +1659,7 @@ public class BracketService {
         ));
         UUID lockDivId = divRun.getDivisionId() != null ? divRun.getDivisionId() : divRun.getId();
         trackerEventClient.emitDivisionHop(
-            orgId, lockDivId, "DECLARATIONS_LOCKED", "ADVANCE", divRun.getStatus(),
+            orgId, divRun.getTournamentId(), lockDivId, "DECLARATIONS_LOCKED", "ADVANCE", divRun.getStatus(),
             null, "USER", List.of("OPERATOR"),
             "DECLARATIONS_LOCKED", "Competitor declarations locked",
             "decl-lock:" + now.toEpochMilli(),
@@ -1723,7 +1723,7 @@ public class BracketService {
         UUID unlockDivId = divRun.getDivisionId() != null ? divRun.getDivisionId() : divRun.getId();
         String unlockReason = reasonCode != null && !reasonCode.isBlank() ? reasonCode.trim() : "PRE_BREAK_UNLOCK";
         trackerEventClient.emitDivisionHop(
-            orgId, unlockDivId, "DECLARATIONS_UNLOCKED", "ADVANCE", divRun.getStatus(),
+            orgId, divRun.getTournamentId(), unlockDivId, "DECLARATIONS_UNLOCKED", "ADVANCE", divRun.getStatus(),
             null, "USER", List.of(isAdmin ? "ADMIN" : "OPERATOR"),
             unlockReason, "Competitor declarations unlocked",
             "decl-unlock:" + now.toEpochMilli(),

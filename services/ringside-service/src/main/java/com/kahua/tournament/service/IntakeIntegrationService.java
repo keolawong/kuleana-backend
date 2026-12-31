@@ -190,7 +190,7 @@ public class IntakeIntegrationService {
                             req.orgId(), newRun.getId(), req.submissionId(),
                             "Auto-slotted " + person.getFirstName() + " " + person.getLastName());
                         trackerEventClient.emitDivisionHop(
-                            req.orgId(), div.getId(), "ROSTER_SYNCED", "ADVANCE", newRun.getStatus(),
+                            req.orgId(), tournament.getId(), div.getId(), "ROSTER_SYNCED", "ADVANCE", newRun.getStatus(),
                             null, "SYSTEM", List.of("SYSTEM"),
                             "INTAKE_SYNC", "Division roster synced from intake-service",
                             "sync:" + req.submissionId() + ":" + newRun.getId(),
@@ -205,7 +205,7 @@ public class IntakeIntegrationService {
                                     req.orgId(), run.getId(), req.submissionId(),
                                     "Auto-slotted " + person.getFirstName() + " " + person.getLastName());
                                 trackerEventClient.emitDivisionHop(
-                                    req.orgId(), div.getId(), "ROSTER_SYNCED", "ADVANCE", run.getStatus(),
+                                    req.orgId(), run.getTournamentId() != null ? run.getTournamentId() : tournament.getId(), div.getId(), "ROSTER_SYNCED", "ADVANCE", run.getStatus(),
                                     null, "SYSTEM", List.of("SYSTEM"),
                                     "INTAKE_SYNC", "Division roster synced from intake-service",
                                     "sync:" + req.submissionId() + ":" + run.getId(),
@@ -463,7 +463,7 @@ public class IntakeIntegrationService {
             divExtId = saved.getTournamentId();
         }
         trackerEventClient.emitDivisionHop(
-            orgId, divExtId, "ROSTER_CHANGE_RESOLVED", "ADVANCE", saved.getStatus(),
+            orgId, saved.getTournamentId(), divExtId, "ROSTER_CHANGE_RESOLVED", "ADVANCE", saved.getStatus(),
             actorUserId != null ? actorUserId.toString() : null, "USER", List.of("ADMIN"),
             saved.getStatus(), "Pending roster change resolved",
             "resolve:" + saved.getId() + ":" + saved.getStatus(),
