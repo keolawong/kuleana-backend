@@ -33,6 +33,7 @@ public class AssetTrackerEmitter {
 
     public static final String SOURCE_SERVICE = "assets-service";
 
+    public static final String PROC_OPERATION_LIFECYCLE = "OPERATION_LIFECYCLE";
     public static final String PROC_ASSET_LIFECYCLE = "ASSET_LIFECYCLE";
     public static final String PROC_ASSET_ACTION = "ASSET_ACTION";
     public static final String PROC_CREDIT_REPORT_LIFECYCLE = "CREDIT_REPORT_LIFECYCLE";
@@ -44,6 +45,124 @@ public class AssetTrackerEmitter {
 
     public AssetTrackerEmitter(TrackerEventClient client) {
         this.client = client;
+    }
+
+    // =========================================================================
+    // Operation (OPERATION_LIFECYCLE) — root timeline for operation-scoped assets
+    // =========================================================================
+
+    public void emitOperationCreated(Operation op) {
+        if (op == null || op.getOperationId() == null) {
+            return;
+        }
+        UUID orgId = op.getOrgId() != null ? op.getOrgId() : DEFAULT_ORG_ID;
+        String id = op.getOperationId().toString();
+
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("operationId", id);
+        after.put("orgId", orgId.toString());
+        putIfNotNull(after, "isActive", op.getIsActive());
+        putIfNotNull(after, "startDate", op.getStartDate() != null ? op.getStartDate().toString() : null);
+        putIfNotNull(after, "endDate", op.getEndDate() != null ? op.getEndDate().toString() : null);
+        putIfNotNull(after, "ticketPrice", op.getTicketPrice());
+        putIfNotNull(after, "ccFee", op.getCcFee());
+        putIfNotNull(after, "ccFeeType", op.getCcFeeType());
+
+        Map<String, Object> payload = canonicalPayload(
+                "OPERATION",
+                id,
+                "Operation created",
+                new ArrayList<>(after.keySet()),
+                Map.of(),
+                after,
+                "OPERATION_CREATED",
+                id
+        );
+
+        client.emitEvent(orgId, new IngestEventItem(
+                initKey("operation", id),
+                PROC_OPERATION_LIFECYCLE,
+                id,
+                null,
+                null,
+                "CREATED",
+                "START",
+                Boolean.TRUE.equals(op.getIsActive()) ? "ACTIVE" : "DRAFT",
+                currentActorId(),
+                null,
+                OffsetDateTime.now(ZoneOffset.UTC),
+                payload,
+                null,
+                null
+        ));
+    }
+
+    public void emitOperationUpdated(
+            Operation op,
+            Boolean previousIsActive,
+            List<String> changedFields,
+            String eventId
+    ) {
+        if (op == null || op.getOperationId() == null) {
+            return;
+        }
+        UUID orgId = op.getOrgId() != null ? op.getOrgId() : DEFAULT_ORG_ID;
+        String id = op.getOperationId().toString();
+        String stepKey = resolveOperationStepKey(previousIsActive, op.getIsActive());
+
+        Map<String, Object> before = new LinkedHashMap<>();
+        putIfNotNull(before, "isActive", previousIsActive);
+
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("operationId", id);
+        putIfNotNull(after, "isActive", op.getIsActive());
+
+        Map<String, Object> payload = canonicalPayload(
+                "OPERATION",
+                id,
+                "Operation " + stepKey.toLowerCase(Locale.ROOT),
+                changedFields != null ? changedFields : List.of(),
+                before,
+                after,
+                stepKey,
+                id
+        );
+
+        String status;
+        if ("COMPLETED".equals(stepKey)) {
+            status = "COMPLETED";
+        } else if (Boolean.TRUE.equals(op.getIsActive())) {
+            status = "ACTIVE";
+        } else {
+            status = "INACTIVE";
+        }
+
+        client.emitEvent(orgId, new IngestEventItem(
+                hopKey("operation", id, stepKey, eventId),
+                PROC_OPERATION_LIFECYCLE,
+                id,
+                null,
+                null,
+                stepKey,
+                "COMPLETED".equals(stepKey) ? "COMPLETE" : "ADVANCE",
+                status,
+                currentActorId(),
+                null,
+                OffsetDateTime.now(ZoneOffset.UTC),
+                payload,
+                null,
+                null
+        ));
+    }
+
+    static String resolveOperationStepKey(Boolean previousIsActive, Boolean currentIsActive) {
+        if (!Boolean.TRUE.equals(previousIsActive) && Boolean.TRUE.equals(currentIsActive)) {
+            return "ACTIVATED";
+        }
+        if (Boolean.TRUE.equals(previousIsActive) && Boolean.FALSE.equals(currentIsActive)) {
+            return "COMPLETED";
+        }
+        return "CONFIGURED";
     }
 
     // =========================================================================
@@ -103,6 +222,7 @@ public class AssetTrackerEmitter {
                 cb.getShift() != null && cb.getShift().getShiftId() != null ? cb.getShift().getShiftId().toString() : null
         );
 
+        String opId = operationIdOf(cb.getOperation());
         client.emitEvent(orgId, new IngestEventItem(
                 key,
                 PROC_ASSET_LIFECYCLE,
@@ -116,8 +236,8 @@ public class AssetTrackerEmitter {
                 handoffTo,
                 OffsetDateTime.now(ZoneOffset.UTC),
                 payload,
-                null,
-                null
+                opId != null ? PROC_OPERATION_LIFECYCLE : null,
+                opId
         ));
     }
 
@@ -144,6 +264,10 @@ public class AssetTrackerEmitter {
                 cb.getShift() != null && cb.getShift().getShiftId() != null ? cb.getShift().getShiftId().toString() : null
         );
 
+        String opId = operationIdOf(cb.getOperation());
+        String parentProcDef = parentId != null ? PROC_ASSET_LIFECYCLE : (opId != null ? PROC_OPERATION_LIFECYCLE : null);
+        String parentExtId = parentId != null ? parentId : opId;
+
         return new IngestEventItem(
                 initKey("cash_bank", id),
                 PROC_ASSET_LIFECYCLE,
@@ -157,8 +281,8 @@ public class AssetTrackerEmitter {
                 cb.getPerson() != null && cb.getPerson().getPersonId() != null ? cb.getPerson().getPersonId().toString() : null,
                 OffsetDateTime.now(ZoneOffset.UTC),
                 payload,
-                parentId != null ? PROC_ASSET_LIFECYCLE : null,
-                parentId
+                parentProcDef,
+                parentExtId
         );
     }
 
@@ -220,6 +344,7 @@ public class AssetTrackerEmitter {
                 parent.getShift() != null && parent.getShift().getShiftId() != null ? parent.getShift().getShiftId().toString() : null
         );
 
+        String opId = operationIdOf(parent.getOperation());
         return new IngestEventItem(
                 hopKey("ticket_book", parentId, "SPLIT", eventId),
                 PROC_ASSET_LIFECYCLE,
@@ -233,8 +358,8 @@ public class AssetTrackerEmitter {
                 null,
                 OffsetDateTime.now(ZoneOffset.UTC),
                 payload,
-                null,
-                null
+                opId != null ? PROC_OPERATION_LIFECYCLE : null,
+                opId
         );
     }
 
@@ -263,6 +388,10 @@ public class AssetTrackerEmitter {
                 tb.getShift() != null && tb.getShift().getShiftId() != null ? tb.getShift().getShiftId().toString() : null
         );
 
+        String opId = operationIdOf(tb.getOperation());
+        String parentProcDef = parentId != null ? PROC_ASSET_LIFECYCLE : (opId != null ? PROC_OPERATION_LIFECYCLE : null);
+        String parentExtId = parentId != null ? parentId : opId;
+
         return new IngestEventItem(
                 initKey("ticket_book", id),
                 PROC_ASSET_LIFECYCLE,
@@ -276,8 +405,8 @@ public class AssetTrackerEmitter {
                 tb.getPerson() != null && tb.getPerson().getPersonId() != null ? tb.getPerson().getPersonId().toString() : null,
                 OffsetDateTime.now(ZoneOffset.UTC),
                 payload,
-                parentId != null ? PROC_ASSET_LIFECYCLE : null,
-                parentId
+                parentProcDef,
+                parentExtId
         );
     }
 
@@ -337,6 +466,10 @@ public class AssetTrackerEmitter {
                 tb.getShift() != null && tb.getShift().getShiftId() != null ? tb.getShift().getShiftId().toString() : null
         );
 
+        String opId = operationIdOf(tb.getOperation());
+        String parentProcDef = isActionChild ? PROC_ASSET_LIFECYCLE : (opId != null ? PROC_OPERATION_LIFECYCLE : null);
+        String parentExtId = isActionChild ? id : opId;
+
         client.emitEvent(orgId, new IngestEventItem(
                 key,
                 procCode,
@@ -350,8 +483,8 @@ public class AssetTrackerEmitter {
                 handoffTo,
                 OffsetDateTime.now(ZoneOffset.UTC),
                 payload,
-                isActionChild ? PROC_ASSET_LIFECYCLE : null,
-                isActionChild ? id : null
+                parentProcDef,
+                parentExtId
         ));
     }
 
@@ -387,6 +520,7 @@ public class AssetTrackerEmitter {
                 cr.getShift() != null && cr.getShift().getShiftId() != null ? cr.getShift().getShiftId().toString() : null
         );
 
+        String opId = operationIdOf(cr.getOperation());
         client.emitEvent(orgId, new IngestEventItem(
                 initKey("credit_report", id),
                 PROC_CREDIT_REPORT_LIFECYCLE,
@@ -400,8 +534,8 @@ public class AssetTrackerEmitter {
                 null,
                 OffsetDateTime.now(ZoneOffset.UTC),
                 payload,
-                null,
-                null
+                opId != null ? PROC_OPERATION_LIFECYCLE : null,
+                opId
         ));
     }
 
@@ -436,6 +570,7 @@ public class AssetTrackerEmitter {
                 cr.getShift() != null && cr.getShift().getShiftId() != null ? cr.getShift().getShiftId().toString() : null
         );
 
+        String opId = operationIdOf(cr.getOperation());
         client.emitEvent(orgId, new IngestEventItem(
                 hopKey("credit_report", id, stepKey, eventId),
                 PROC_CREDIT_REPORT_LIFECYCLE,
@@ -449,8 +584,8 @@ public class AssetTrackerEmitter {
                 null,
                 OffsetDateTime.now(ZoneOffset.UTC),
                 payload,
-                null,
-                null
+                opId != null ? PROC_OPERATION_LIFECYCLE : null,
+                opId
         ));
     }
 
@@ -835,6 +970,10 @@ public class AssetTrackerEmitter {
         root.put("delta", delta);
         root.put("why", why);
         return root;
+    }
+
+    private static String operationIdOf(Operation op) {
+        return (op != null && op.getOperationId() != null) ? op.getOperationId().toString() : null;
     }
 
     private static UUID resolveOrgId(Operation op, Shift shift, Gate gate) {

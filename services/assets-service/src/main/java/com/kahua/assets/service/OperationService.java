@@ -71,6 +71,7 @@ public class OperationService {
         }
 
         if (assetTrackerEmitter != null) {
+            assetTrackerEmitter.emitOperationCreated(savedOperation);
             assetTrackerEmitter.auditOperationConfigChanged(savedOperation, "CREATE", List.of("name", "orgId", "isActive"));
         }
 
@@ -111,6 +112,8 @@ public class OperationService {
         Operation operation = operationRepository.findById(operationId)
                 .orElseThrow(() -> new EntityNotFoundException("Operation not found with id: " + operationId));
 
+        Boolean previousIsActive = operation.getIsActive();
+
         if (dto.isDirty("orgId") && dto.getOrgId() != null) {
             operation.setOrgId(dto.getOrgId());
         }
@@ -150,6 +153,7 @@ public class OperationService {
                     changedFields.add(field);
                 }
             }
+            assetTrackerEmitter.emitOperationUpdated(saved, previousIsActive, changedFields, null);
             assetTrackerEmitter.auditOperationConfigChanged(saved, "UPDATE", changedFields);
         }
         return saved;

@@ -204,6 +204,8 @@ class AssetTrackerEmitterTest {
         assertEquals("CREDIT_REPORT_LIFECYCLE", item.processDefCode());
         assertEquals("SUBMITTED", item.stepKey());
         assertEquals("assets:credit_report:" + crId + ":INIT", item.idempotencyKey());
+        assertEquals("OPERATION_LIFECYCLE", item.parentProcessDefCode());
+        assertEquals(op.getOperationId().toString(), item.parentExternalId());
         Map<String, Object> delta = (Map<String, Object>) item.payload().get("delta");
         Map<String, Object> after = (Map<String, Object>) delta.get("after");
         assertEquals(true, after.get("zeroBalance"));
@@ -231,6 +233,8 @@ class AssetTrackerEmitterTest {
         verify(mockClient).emitEvent(eq(ORG_ID), deviceCaptor.capture());
         assertEquals("DEVICE_LIFECYCLE", deviceCaptor.getValue().processDefCode());
         assertEquals("DEVICE_ID_CASCADE_EDITED", deviceCaptor.getValue().stepKey());
+        assertNull(deviceCaptor.getValue().parentProcessDefCode());
+        assertNull(deviceCaptor.getValue().parentExternalId());
 
         Operation op = new Operation();
         op.setOrgId(ORG_ID);
@@ -320,5 +324,134 @@ class AssetTrackerEmitterTest {
         ArgumentCaptor<List<IngestEventItem>> captor = ArgumentCaptor.forClass(List.class);
         verify(mockClient).emitBulkEvents(eq(ORG_ID), captor.capture());
         assertEquals(2, captor.getValue().size());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void emitter_emitsOperationLifecycleRootHopsWithoutPii() {
+        TrackerEventClient mockClient = mock(TrackerEventClient.class);
+        AssetTrackerEmitter emitter = new AssetTrackerEmitter(mockClient);
+
+        UUID opId = UUID.randomUUID();
+        Operation op = new Operation();
+        op.setOperationId(opId);
+        op.setOrgId(ORG_ID);
+        op.setName("Sensitive Event Name");
+        op.setLocationName("Secret Venue");
+        op.setIsActive(false);
+
+        emitter.emitOperationCreated(op);
+
+        op.setIsActive(true);
+        emitter.emitOperationUpdated(op, false, List.of("isActive"), "evt-act");
+
+        op.setTicketPrice(new BigDecimal("20.00"));
+        emitter.emitOperationUpdated(op, true, List.of("ticketPrice"), "evt-cfg");
+
+        op.setIsActive(false);
+        emitter.emitOperationUpdated(op, true, List.of("isActive"), "evt-cmp");
+
+        ArgumentCaptor<IngestEventItem> captor = ArgumentCaptor.forClass(IngestEventItem.class);
+        verify(mockClient, times(4)).emitEvent(eq(ORG_ID), captor.capture());
+        List<IngestEventItem> items = captor.getAllValues();
+
+        assertEquals("CREATED", items.get(0).stepKey());
+        assertEquals("START", items.get(0).action());
+        assertEquals("DRAFT", items.get(0).status());
+        assertEquals("assets:operation:" + opId + ":INIT", items.get(0).idempotencyKey());
+
+        assertEquals("ACTIVATED", items.get(1).stepKey());
+        assertEquals("ADVANCE", items.get(1).action());
+        assertEquals("ACTIVE", items.get(1).status());
+
+        assertEquals("CONFIGURED", items.get(2).stepKey());
+        assertEquals("ADVANCE", items.get(2).action());
+        assertEquals("ACTIVE", items.get(2).status());
+
+        assertEquals("COMPLETED", items.get(3).stepKey());
+        assertEquals("COMPLETE", items.get(3).action());
+        assertEquals("COMPLETED", items.get(3).status());
+
+        for (IngestEventItem item : items) {
+            assertEquals("OPERATION_LIFECYCLE", item.processDefCode());
+            assertEquals(opId.toString(), item.externalId());
+            assertNull(item.parentProcessDefCode());
+            assertNull(item.parentExternalId());
+            assertFalse(item.payload().toString().contains("Sensitive Event Name"));
+            assertFalse(item.payload().toString().contains("Secret Venue"));
+        }
+    }
+
+    @Test
+    void emitter_rollsUpAssetsAndCreditReportsUnderOperationLifecycle() {
+        TrackerEventClient mockClient = mock(TrackerEventClient.class);
+        AssetTrackerEmitter emitter = new AssetTrackerEmitter(mockClient);
+
+        UUID opId = UUID.randomUUID();
+        Operation op = new Operation();
+        op.setOperationId(opId);
+        op.setOrgId(ORG_ID);
+
+        CashBank cb = new CashBank();
+        cb.setCashBankId(UUID.randomUUID());
+        cb.setOperation(op);
+        cb.setBankName("B-1");
+        cb.setStatus("AVAILABLE");
+        emitter.emitCashBankCreated(cb);
+        emitter.emitCashBankUpdated(cb, "AVAILABLE", List.of("status"), Map.of("status", "AVAILABLE"), Map.of("status", "ASSIGNED"), "evt-cb");
+
+        CashBank cbChild = new CashBank();
+        cbChild.setCashBankId(UUID.randomUUID());
+        cbChild.setParentCashBankId(cb.getCashBankId());
+        cbChild.setOperation(op);
+        cbChild.setBankName("B-1-child");
+        emitter.emitCashBankCreated(cbChild);
+
+        TicketBook tb = new TicketBook();
+        tb.setTicketBookId(UUID.randomUUID());
+        tb.setOperation(op);
+        tb.setScanCode("TB-1");
+        tb.setStatus("AVAILABLE");
+        emitter.emitTicketBookCreated(tb);
+        emitter.emitTicketBookUpdated(tb, "AVAILABLE", List.of("status"), Map.of("status", "AVAILABLE"), Map.of("status", "RETURNED"), "evt-tb");
+        IngestEventItem splitParent = emitter.buildTicketBookSplitParentItem(tb, 200, null, "evt-split");
+        assertEquals("OPERATION_LIFECYCLE", splitParent.parentProcessDefCode());
+        assertEquals(opId.toString(), splitParent.parentExternalId());
+
+        TicketBook tbChild = new TicketBook();
+        tbChild.setTicketBookId(UUID.randomUUID());
+        tbChild.setParentTicketBookId(tb.getTicketBookId());
+        tbChild.setOperation(op);
+        tbChild.setScanCode("TB-1-child");
+        IngestEventItem tbChildItem = emitter.buildTicketBookCreatedItem(tbChild);
+        assertEquals("ASSET_LIFECYCLE", tbChildItem.parentProcessDefCode());
+        assertEquals(tb.getTicketBookId().toString(), tbChildItem.parentExternalId());
+
+        CreditReport cr = new CreditReport();
+        cr.setCreditReportId(UUID.randomUUID());
+        cr.setOperation(op);
+        cr.setTotalAmount(new BigDecimal("12.50"));
+        emitter.emitCreditReportUpdated(cr, List.of("totalAmount"), Map.of("totalAmount", BigDecimal.ZERO), Map.of("totalAmount", new BigDecimal("12.50")), "evt-cr");
+
+        ArgumentCaptor<IngestEventItem> captor = ArgumentCaptor.forClass(IngestEventItem.class);
+        verify(mockClient, times(6)).emitEvent(eq(ORG_ID), captor.capture());
+        List<IngestEventItem> items = captor.getAllValues();
+
+        // Top-level CashBank create & update -> OPERATION_LIFECYCLE
+        assertEquals("OPERATION_LIFECYCLE", items.get(0).parentProcessDefCode());
+        assertEquals(opId.toString(), items.get(0).parentExternalId());
+        assertEquals("OPERATION_LIFECYCLE", items.get(1).parentProcessDefCode());
+        assertEquals(opId.toString(), items.get(1).parentExternalId());
+        // Split child CashBank -> parent ASSET_LIFECYCLE
+        assertEquals("ASSET_LIFECYCLE", items.get(2).parentProcessDefCode());
+        assertEquals(cb.getCashBankId().toString(), items.get(2).parentExternalId());
+        // Top-level TicketBook create & update -> OPERATION_LIFECYCLE
+        assertEquals("OPERATION_LIFECYCLE", items.get(3).parentProcessDefCode());
+        assertEquals(opId.toString(), items.get(3).parentExternalId());
+        assertEquals("OPERATION_LIFECYCLE", items.get(4).parentProcessDefCode());
+        assertEquals(opId.toString(), items.get(4).parentExternalId());
+        // CreditReport update -> OPERATION_LIFECYCLE
+        assertEquals("OPERATION_LIFECYCLE", items.get(5).parentProcessDefCode());
+        assertEquals(opId.toString(), items.get(5).parentExternalId());
     }
 }
