@@ -10,7 +10,7 @@ Applies to `kuleana-tracker-service` (`:8082`) and `kuleana-tracker-ui` (`:3001`
 
 | Role | Responsibility | Key Grants |
 | :--- | :--- | :--- |
-| Migration owner (`neondb_owner`) | Runs Flyway `V1`–`V30` + `R__` | Owns all `tracker.*` tables & triggers |
+| Migration owner (`neondb_owner`) | Runs Flyway `V1`–`V33` + `R__` | Owns all `tracker.*` tables & triggers |
 | Runtime app (`tracker_app`) | Spring Data JPA / API traffic | CRUD on operational tables; `SELECT, INSERT` only on `audit_event*`, `audit_checkpoint`, `control_evaluation*`, `approval_decision`; `DELETE, TRUNCATE` revoked on evidence tables; `SELECT`-only on `auth` |
 | Audit sealer (`tracker_audit_sealer`) | Async hash-chain sealer (`AuditSealerConfig`) | `SELECT` + column-level `UPDATE (seq, prev_hash, hash, sealed_at)` on `audit_event*` where `hash IS NULL`; `INSERT` on `audit_checkpoint` |
 
@@ -59,7 +59,7 @@ Always run `clean` before `bootJar` to avoid stale JARs in `services/tracker-ser
 Set-Location h:\git\kuleana-backend
 .\gradlew.bat :services:tracker-service:clean :services:tracker-service:bootJar -x test --no-daemon
 
-# Confirm V22–V30 and R__grant_role_permissions.sql are packaged
+# Confirm V22–V33 and R__grant_role_permissions.sql are packaged
 jar tf services\tracker-service\build\libs\tracker-service-1.1.0-SNAPSHOT.jar | Select-String "migration"
 
 # Rebuild & restart tracker backend + UI
@@ -70,15 +70,18 @@ docker compose up -d --build --no-deps tracker-service kule-tracker
 
 ---
 
-## 4. Verify Flyway `v30`, Health & Edge Security
+## 4. Verify Flyway `v33`, Health & Edge Security
 
 - **`V29__seed_global_process_definitions_and_align_audit_entity_id.sql`:** Idempotently aligns `tracker.audit_event.entity_id` to `VARCHAR(160)` (converting from `V24` `UUID` if present) and seeds 9 global `PUBLISHED` (`org_id IS NULL`) process definitions (`USER_LIFECYCLE`, `REGISTRATION_LIFECYCLE`, `ASSET_LIFECYCLE`, `ASSET_ACTION`, `CREDIT_REPORT_LIFECYCLE`, `DEVICE_LIFECYCLE`, `DIVISION_LIFECYCLE`, `BRACKET_LIFECYCLE`, `MATCH_LIFECYCLE`).
-- **`V30__seed_operation_and_tournament_lifecycles.sql`:** Seeds global `PUBLISHED` root definitions `OPERATION_LIFECYCLE` and `TOURNAMENT_LIFECYCLE` (with step definitions and linear `SEQUENCE` edges) so all 11 canonical lifecycles are present.
+- **`V30__seed_operation_and_tournament_lifecycles.sql`:** Seeds global `PUBLISHED` root definitions `OPERATION_LIFECYCLE` and `TOURNAMENT_LIFECYCLE` (with step definitions and linear `SEQUENCE` edges).
+- **`V31__add_profile_updated_and_password_reset_lifecycle.sql`:** Adds `PROFILE_UPDATED` to global `USER_LIFECYCLE` and seeds global `PUBLISHED` child `PASSWORD_RESET_LIFECYCLE` (`REQUESTED` branching to `COMPLETED`, `EXPIRED`, `FAILED`).
+- **`V32__seed_form_lifecycle_and_registration_draft_step.sql`:** Seeds global `PUBLISHED` root `FORM_LIFECYCLE` (`CREATED` → `DRAFT_SAVED` → `AGREEMENT_UPDATED` → `PRICING_UPDATED` → `PUBLISHED` → `ARCHIVED`) and adds `DRAFT_SAVED` → `SUBMITTED` to `REGISTRATION_LIFECYCLE`.
+- **`V33__seed_organization_and_user_access_lifecycles.sql`:** Seeds global `PUBLISHED` root `ORGANIZATION_LIFECYCLE` (`CREATED`, `CONFIGURED`, `APPS_UPDATED`, `SUSPENDED`, `REACTIVATED`) and child `USER_ACCESS_LIFECYCLE` (`PROVISIONED`, `GROUPS_UPDATED`, `REVOKED`), completing all **15** canonical lifecycles.
 
 > **Pre-existing DB note:** Legacy migrations `V15`–`V20` and `V28` were updated with idempotent `DO $$` / `to_regclass(...)` / `pg_roles` guards so fresh DBs work cleanly when `auth-service` V6+ runs first. On older DBs where `V15`–`V20` or `V28` already ran, execute `flyway repair` once due to checksum changes.
 
 ```bash
-# 1. Confirm Flyway migrated tracker schema to v30
+# 1. Confirm Flyway migrated tracker schema to v33
 docker logs kuleana-tracker-service --tail 80 | grep -iE "Flyway|DbMigrate|version|ensure_monthly_partitions"
 
 # 2. Backend health, readiness & liveness (bound to 127.0.0.1:8082 in Docker Compose)

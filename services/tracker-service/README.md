@@ -18,13 +18,82 @@ UI partner: standalone **`apps/kule-tracker`** (`http://localhost:3001`, gateway
   - **Detective:** ShedLock-coordinated jobs (`DetectiveControlsScheduler`) scan SLA breaches, stalled hops, and orphaned children under cancelled parents, plus nightly hash-chain verification, opening `control_finding` records.
   - **Four-Eyes / SoD:** `approval_request` binds a SHA-256 `payload_hash` (preventing swap-after-approval). `approval_decision` enforces `approver ≠ requested_by` AND `approver ∉ prior process actors` at both service and DB trigger levels.
   - **Overrides:** Require `reason_code` (`CUSTOMER_ESCALATION | SYSTEM_ERROR | REGULATORY | DATA_CORRECTION | EMERGENCY`), justification (`>=10` chars), and `ticket_ref`, always routed through four-eyes approval (`emergencyBreakGlass` sets a 24h window).
-- **High-Volume Ingestion & CQRS (`V25`, `V29`–`V30`):**
+- **High-Volume Ingestion & CQRS (`V25`, `V29`–`V33`):**
   - `POST /api/v2/ingest/events` & `/bulk` (max 500/req), `POST /api/v2/ingest/audit`, and internal service-to-service routes (`POST /api/internal/ingest/events`, `/events/bulk`, `/audit`) route through `BatchIngestService`.
-  - **Upsert-by-`externalId` & parent linking:** `BatchIngestService` resolves existing processes by `(orgId, processDefCode, externalId)` to append hops/transitions without duplicating root instances, and supports parent linking via `parentProcessDefCode` + `parentExternalId` (or explicit `parentProcessId`).
+  - **Upsert-by-`externalId`, parent linking & Option A audit linking:** `BatchIngestService` resolves existing processes by `(orgId, processDefCode, externalId)` to append hops/transitions without duplicating root instances, supports parent linking via `parentProcessDefCode` + `parentExternalId` (or explicit `parentProcessId`), and links matched audit-only events (e.g., `USER_LOGIN_SUCCEEDED`, matched `USER_LOGIN_FAILED`, `ACCOUNT_LOCKED`/`ACCOUNT_UNLOCKED`, `TOKEN_REUSE_REVOCATION` with `userId != null`) to their `process_id` / `root_process_id` via `(processDefCode, externalId)`.
   - **Write-time PII hardening (`PiiRedactor`):** `SENSITIVE_KEYS` blocks credentials, financial/contact PII, plus `firstname`/`first_name`, `lastname`/`last_name`, `fullname`/`full_name`, `name`, `guardian`, `minor`, `signature`, `esign`, `emergencycontact`/`emergency_contact`, and `notes`. `redactIp()` hashes IPs via HMAC-SHA256 using `AUDIT_IP_HMAC_KEY`.
-  - **Global `PUBLISHED` lifecycle seeds (`V29`–`V30`):** 11 canonical definitions (`org_id IS NULL`, `status = 'PUBLISHED'`) across all services, including root-to-child trees for `OPERATION_LIFECYCLE` (`ASSET_LIFECYCLE` → `ASSET_ACTION`, `CREDIT_REPORT_LIFECYCLE`) and `TOURNAMENT_LIFECYCLE` (`DIVISION_LIFECYCLE` → `BRACKET_LIFECYCLE` → `MATCH_LIFECYCLE`).
+  - **Global `PUBLISHED` lifecycle seeds (`V29`–`V33`):** **15 canonical definitions** (`org_id IS NULL`, `status = 'PUBLISHED'`) across all services:
+    - **`auth-service`:** `ORGANIZATION_LIFECYCLE` (`depth = 0`) → `USER_ACCESS_LIFECYCLE` (`depth = 1`); `USER_LIFECYCLE` (`depth = 0`, incl. `PROFILE_UPDATED`) → `PASSWORD_RESET_LIFECYCLE` (`depth = 1`) + linked login/security audit events.
+    - **`intake-service`:** `FORM_LIFECYCLE` (`depth = 0`) → `REGISTRATION_LIFECYCLE` (`depth = 1`, starting at `DRAFT_SAVED` → `SUBMITTED`).
+    - **`assets-service`:** `OPERATION_LIFECYCLE` (`depth = 0`) → `ASSET_LIFECYCLE` (`depth = 1`) → `ASSET_ACTION` (`depth = 2`), `OPERATION_LIFECYCLE` → `CREDIT_REPORT_LIFECYCLE` (`depth = 1`), and `DEVICE_LIFECYCLE` (`depth = 0`).
+    - **`ringside-service`:** `TOURNAMENT_LIFECYCLE` (`depth = 0`) → `DIVISION_LIFECYCLE` (`depth = 1`) → `BRACKET_LIFECYCLE` (`depth = 2`) → `MATCH_LIFECYCLE` (`depth = 3`, or `depth = 2` under `DIVISION_LIFECYCLE` for non-bracket runs).
+    - **`tracker-service`:** Auto-audited process transitions plus governance audit-only events (`DEFINITION_PUBLISHED`, `PROCESS_OVERRIDE_EXECUTED`, `BATCH_COMPLETED` / `DEAD_LETTER`, `DETECTIVE_FINDING_*`, `AUDIT_*`).
   - Pre-aggregated `dashboard_kpi_snapshot` and `dashboard_metrics_hourly` back `GET /api/v2/metrics/summary` without `COUNT(*)` scans.
   - All v2 list endpoints use Base64URL **keyset cursor pagination** (`KeysetCursor`, `(timestamp, id)` — zero `OFFSET` queries).
+
+### Lifecycle Trees & Zero-PII Internal Ingest Flow
+
+```mermaid
+flowchart TD
+    subgraph Auth ["auth-service (access)"]
+        ORG["ORGANIZATION_LIFECYCLE (depth 0)"] --> UA["USER_ACCESS_LIFECYCLE (depth 1)"]
+        USR["USER_LIFECYCLE (depth 0, incl. PROFILE_UPDATED)"] --> PWR["PASSWORD_RESET_LIFECYCLE (depth 1)"]
+        AU_LOGIN["Login & Security Audits (matched userId)"] -.->|"Option A link"| USR
+    end
+
+    subgraph Intake ["intake-service (intake)"]
+        FRM["FORM_LIFECYCLE (depth 0)"] --> REG["REGISTRATION_LIFECYCLE (depth 1, starts DRAFT_SAVED)"]
+    end
+
+    subgraph Assets ["assets-service (assets)"]
+        OP["OPERATION_LIFECYCLE (depth 0)"] --> AST["ASSET_LIFECYCLE (depth 1)"]
+        AST --> ACT["ASSET_ACTION (depth 2)"]
+        OP --> CR["CREDIT_REPORT_LIFECYCLE (depth 1)"]
+        DEV["DEVICE_LIFECYCLE (depth 0)"]
+    end
+
+    subgraph Ringside ["ringside-service (ringside)"]
+        TRN["TOURNAMENT_LIFECYCLE (depth 0)"] --> DIV["DIVISION_LIFECYCLE (depth 1)"]
+        DIV --> BRK["BRACKET_LIFECYCLE (depth 2)"]
+        BRK --> MCH["MATCH_LIFECYCLE (depth 3)"]
+        DIV -.->|"non-bracket run (depth 2)"| MCH
+    end
+
+    subgraph Tracker ["tracker-service (tracker)"]
+        ING_EV["POST /api/internal/ingest/events & /events/bulk"]
+        ING_AU["POST /api/internal/ingest/audit"]
+        REDACT["PiiRedactor & HMAC-SHA256 IP Hash"]
+        RESOLVE["Resolve by (orgId, processDefCode, externalId)"]
+        PROC["process_instance & process_hop (ltree)"]
+        LEDGER["audit_event & SHA-256 Hash Chain"]
+        SELF["tracker-service Governance Audits (DEFINITION_PUBLISHED, OVERRIDE, BATCH, FINDING, AUDIT_*)"]
+
+        ING_EV --> REDACT
+        ING_AU --> REDACT
+        REDACT --> RESOLVE
+        RESOLVE -->|"parentProcessDefCode + parentExternalId"| PROC
+        RESOLVE -->|"audit link (processDefCode, externalId)"| LEDGER
+        PROC -->|"paired auto-audit"| LEDGER
+        SELF --> LEDGER
+    end
+
+    ORG --> ING_EV
+    UA --> ING_EV
+    USR --> ING_EV
+    PWR --> ING_EV
+    AU_LOGIN --> ING_AU
+    FRM --> ING_EV
+    REG --> ING_EV
+    OP --> ING_EV
+    AST --> ING_EV
+    ACT --> ING_EV
+    CR --> ING_EV
+    DEV --> ING_EV
+    TRN --> ING_EV
+    DIV --> ING_EV
+    BRK --> ING_EV
+    MCH --> ING_EV
+```
 
 ---
 
@@ -89,7 +158,7 @@ Every `/api/v2/**` endpoint requires a canonical permission check (`TrackerAcces
 
 ---
 
-## Flyway Migrations (`V1`–`V30`, `src/main/resources/db/migration/`)
+## Flyway Migrations (`V1`–`V33`, `src/main/resources/db/migration/`)
 
 | Migration | Purpose |
 | :--- | :--- |
@@ -101,7 +170,10 @@ Every `/api/v2/**` endpoint requires a canonical permission check (`TrackerAcces
 | `V27__Allow_Global_Process_And_Control_Definitions.sql` | Allows global (null `org_id`) process and control definitions |
 | `V28__reconcile_orgs_and_drop_legacy_tables.sql` | Reconciles org references and drops legacy tables |
 | `V29__seed_global_process_definitions_and_align_audit_entity_id.sql` | Idempotently aligns `audit_event.entity_id` to `VARCHAR(160)` and seeds 9 global `PUBLISHED` lifecycles (`USER_LIFECYCLE`, `REGISTRATION_LIFECYCLE`, `ASSET_LIFECYCLE`, `ASSET_ACTION`, `CREDIT_REPORT_LIFECYCLE`, `DEVICE_LIFECYCLE`, `DIVISION_LIFECYCLE`, `BRACKET_LIFECYCLE`, `MATCH_LIFECYCLE`) |
-| `V30__seed_operation_and_tournament_lifecycles.sql` | Seeds global `PUBLISHED` root definitions `OPERATION_LIFECYCLE` and `TOURNAMENT_LIFECYCLE` (with step definitions and linear `SEQUENCE` edges) completing all 11 canonical lifecycles |
+| `V30__seed_operation_and_tournament_lifecycles.sql` | Seeds global `PUBLISHED` root definitions `OPERATION_LIFECYCLE` and `TOURNAMENT_LIFECYCLE` (with step definitions and linear `SEQUENCE` edges) |
+| `V31__add_profile_updated_and_password_reset_lifecycle.sql` | Adds `PROFILE_UPDATED` step to global `USER_LIFECYCLE` and seeds global `PUBLISHED` child `PASSWORD_RESET_LIFECYCLE` (`REQUESTED` → `COMPLETED` / `EXPIRED` / `FAILED` `BRANCH` edges) |
+| `V32__seed_form_lifecycle_and_registration_draft_step.sql` | Seeds global `PUBLISHED` root `FORM_LIFECYCLE` (`CREATED` → `DRAFT_SAVED` → `AGREEMENT_UPDATED` → `PRICING_UPDATED` → `PUBLISHED` → `ARCHIVED`) and adds `DRAFT_SAVED` → `SUBMITTED` to `REGISTRATION_LIFECYCLE` |
+| `V33__seed_organization_and_user_access_lifecycles.sql` | Seeds global `PUBLISHED` root `ORGANIZATION_LIFECYCLE` and child `USER_ACCESS_LIFECYCLE` (`PROVISIONED` / `GROUPS_UPDATED` / `REVOKED`), completing all 15 canonical lifecycles |
 | `R__grant_role_permissions.sql` | Repeatable least-privilege grants for runtime role (shared-role guard skips `auth` revokes for `kule_app_rw`/`kule_auth_rw`) and `tracker_audit_sealer` |
 
 > **Pre-existing DB note:** Legacy migrations `V15`–`V20` and `V28` include idempotent guards for fresh DBs; run `flyway repair` once on older DBs where they already executed.
