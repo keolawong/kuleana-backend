@@ -73,7 +73,9 @@ public class AuthTrackerEmitter {
                 userId.toString(),
                 null,
                 now,
-                payload
+                payload,
+                null,
+                null
         );
         client.emitProcessHop(orgId, event);
     }
@@ -100,7 +102,9 @@ public class AuthTrackerEmitter {
                 userId.toString(),
                 null,
                 now,
-                payload
+                payload,
+                null,
+                null
         );
         client.emitProcessHop(orgId, event);
     }
@@ -148,7 +152,9 @@ public class AuthTrackerEmitter {
                 userId.toString(),
                 null,
                 now,
-                payload
+                payload,
+                null,
+                null
         );
         client.emitProcessHop(orgId, event);
     }
@@ -178,7 +184,145 @@ public class AuthTrackerEmitter {
                 userId.toString(),
                 null,
                 now,
-                payload
+                payload,
+                null,
+                null
+        );
+        client.emitProcessHop(orgId, event);
+    }
+
+    public void emitUserProfileUpdated(UUID orgId, UUID userId, UUID actorId, List<String> changedFields) {
+        if (userId == null) return;
+        List<String> fields = changedFields == null ? List.of() : changedFields.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .distinct()
+                .sorted()
+                .toList();
+        if (fields.isEmpty()) {
+            return;
+        }
+        OffsetDateTime now = nowUtc();
+        CanonicalPayload payload = new CanonicalPayload(
+                new Who(actorId != null ? actorId.toString() : userId.toString(), "USER", null, null),
+                new What(TrackerEventDtos.SOURCE_SERVICE, "USER_ACCOUNT", userId.toString(), "User profile updated"),
+                new When(now),
+                new Delta(fields, null, Map.of("changedFieldCount", fields.size())),
+                new Why("PROFILE_UPDATED", null, null)
+        );
+        ProcessHopEvent event = new ProcessHopEvent(
+                "auth:user:" + userId + ":PROFILE_UPDATED:" + UUID.randomUUID(),
+                TrackerEventDtos.USER_LIFECYCLE,
+                userId.toString(),
+                null,
+                null,
+                "PROFILE_UPDATED",
+                "ADVANCE",
+                "ACTIVE",
+                userId.toString(),
+                null,
+                now,
+                payload,
+                null,
+                null
+        );
+        client.emitProcessHop(orgId, event);
+    }
+
+    // --- PASSWORD_RESET_LIFECYCLE Child Process Hops ---
+
+    public void emitPasswordResetRequested(UUID orgId, UUID userId, UUID resetId, UUID actorId, String reasonCode) {
+        if (resetId == null) return;
+        OffsetDateTime now = nowUtc();
+        String safeReason = (reasonCode != null && !reasonCode.isBlank()) ? reasonCode : "PASSWORD_RESET_REQUESTED";
+        String safeActorId = actorId != null ? actorId.toString() : (userId != null ? userId.toString() : "system");
+        String actorType = (actorId != null || userId != null) ? "USER" : "SYSTEM";
+        CanonicalPayload payload = new CanonicalPayload(
+                new Who(safeActorId, actorType, null, null),
+                new What(TrackerEventDtos.SOURCE_SERVICE, "PASSWORD_RESET", resetId.toString(), "Password reset requested"),
+                new When(now),
+                new Delta(List.of("status"), null, Map.of("status", "REQUESTED")),
+                new Why(safeReason, null, null)
+        );
+        ProcessHopEvent event = new ProcessHopEvent(
+                "auth:password_reset:" + resetId + ":REQUESTED:INIT",
+                TrackerEventDtos.PASSWORD_RESET_LIFECYCLE,
+                resetId.toString(),
+                null,
+                null,
+                "REQUESTED",
+                "START",
+                "ACTIVE",
+                userId != null ? userId.toString() : null,
+                null,
+                now,
+                payload,
+                userId != null ? TrackerEventDtos.USER_LIFECYCLE : null,
+                userId != null ? userId.toString() : null
+        );
+        client.emitProcessHop(orgId, event);
+    }
+
+    public void emitPasswordResetCompleted(UUID orgId, UUID userId, UUID resetId) {
+        if (resetId == null) return;
+        OffsetDateTime now = nowUtc();
+        String safeActorId = userId != null ? userId.toString() : "system";
+        String actorType = userId != null ? "USER" : "SYSTEM";
+        CanonicalPayload payload = new CanonicalPayload(
+                new Who(safeActorId, actorType, null, null),
+                new What(TrackerEventDtos.SOURCE_SERVICE, "PASSWORD_RESET", resetId.toString(), "Password reset completed"),
+                new When(now),
+                new Delta(List.of("status"), Map.of("status", "REQUESTED"), Map.of("status", "COMPLETED")),
+                new Why("PASSWORD_RESET_COMPLETED", null, null)
+        );
+        ProcessHopEvent event = new ProcessHopEvent(
+                "auth:password_reset:" + resetId + ":COMPLETED:FINAL",
+                TrackerEventDtos.PASSWORD_RESET_LIFECYCLE,
+                resetId.toString(),
+                null,
+                null,
+                "COMPLETED",
+                "COMPLETE",
+                "COMPLETED",
+                userId != null ? userId.toString() : null,
+                null,
+                now,
+                payload,
+                userId != null ? TrackerEventDtos.USER_LIFECYCLE : null,
+                userId != null ? userId.toString() : null
+        );
+        client.emitProcessHop(orgId, event);
+    }
+
+    public void emitPasswordResetExpiredOrFailed(UUID orgId, UUID userId, UUID resetId, boolean expired, String reasonCode) {
+        if (resetId == null) return;
+        OffsetDateTime now = nowUtc();
+        String stepKey = expired ? "EXPIRED" : "FAILED";
+        String safeReason = (reasonCode != null && !reasonCode.isBlank()) ? reasonCode : (expired ? "TOKEN_EXPIRED" : "RESET_FAILED");
+        CanonicalPayload payload = new CanonicalPayload(
+                new Who("system", "SYSTEM", null, null),
+                new What(TrackerEventDtos.SOURCE_SERVICE, "PASSWORD_RESET", resetId.toString(),
+                        expired ? "Password reset expired" : "Password reset failed"),
+                new When(now),
+                new Delta(List.of("status"), Map.of("status", "REQUESTED"), Map.of("status", stepKey)),
+                new Why(safeReason, null, null)
+        );
+        ProcessHopEvent event = new ProcessHopEvent(
+                "auth:password_reset:" + resetId + ":" + stepKey + ":FINAL",
+                TrackerEventDtos.PASSWORD_RESET_LIFECYCLE,
+                resetId.toString(),
+                null,
+                null,
+                stepKey,
+                "FAIL",
+                "FAILED",
+                userId != null ? userId.toString() : null,
+                null,
+                now,
+                payload,
+                userId != null ? TrackerEventDtos.USER_LIFECYCLE : null,
+                userId != null ? userId.toString() : null
         );
         client.emitProcessHop(orgId, event);
     }

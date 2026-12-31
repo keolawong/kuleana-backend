@@ -171,6 +171,120 @@ class AuthTrackerEmitterTest {
     }
 
     @Test
+    void emitUserProfileUpdatedRecordsFieldNamesOnlyWithZeroPii() throws Exception {
+        UUID orgId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID actorId = UUID.randomUUID();
+
+        emitter.emitUserProfileUpdated(orgId, userId, actorId, List.of("displayName", "phone", "displayName", " "));
+
+        ArgumentCaptor<ProcessHopEvent> captor = ArgumentCaptor.forClass(ProcessHopEvent.class);
+        verify(mockClient).emitProcessHop(eq(orgId), captor.capture());
+
+        ProcessHopEvent event = captor.getValue();
+        assertThat(event.processDefCode()).isEqualTo("USER_LIFECYCLE");
+        assertThat(event.externalId()).isEqualTo(userId.toString());
+        assertThat(event.stepKey()).isEqualTo("PROFILE_UPDATED");
+        assertThat(event.action()).isEqualTo("ADVANCE");
+        assertThat(event.parentProcessDefCode()).isNull();
+        assertThat(event.parentExternalId()).isNull();
+        assertThat(event.idempotencyKey()).startsWith("auth:user:" + userId + ":PROFILE_UPDATED:");
+        assertThat(event.payload().delta().changedFields()).containsExactly("displayName", "phone");
+        assertThat(event.payload().delta().before()).isNull();
+        assertThat(event.payload().delta().after()).containsEntry("changedFieldCount", 2);
+
+        String json = objectMapper.writeValueAsString(event).toLowerCase();
+        assertThat(json)
+                .doesNotContain("email")
+                .doesNotContain("password")
+                .doesNotContain("token")
+                .doesNotContain("before");
+    }
+
+    @Test
+    void emitPasswordResetRequestedLinksToParentUserLifecycleAndZeroPii() throws Exception {
+        UUID orgId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID resetId = UUID.randomUUID();
+        UUID actorId = UUID.randomUUID();
+
+        emitter.emitPasswordResetRequested(orgId, userId, resetId, actorId, "SELF_SERVICE");
+
+        ArgumentCaptor<ProcessHopEvent> captor = ArgumentCaptor.forClass(ProcessHopEvent.class);
+        verify(mockClient).emitProcessHop(eq(orgId), captor.capture());
+
+        ProcessHopEvent event = captor.getValue();
+        assertThat(event.idempotencyKey()).isEqualTo("auth:password_reset:" + resetId + ":REQUESTED:INIT");
+        assertThat(event.processDefCode()).isEqualTo("PASSWORD_RESET_LIFECYCLE");
+        assertThat(event.externalId()).isEqualTo(resetId.toString());
+        assertThat(event.parentProcessDefCode()).isEqualTo("USER_LIFECYCLE");
+        assertThat(event.parentExternalId()).isEqualTo(userId.toString());
+        assertThat(event.stepKey()).isEqualTo("REQUESTED");
+        assertThat(event.action()).isEqualTo("START");
+        assertThat(event.payload().why().reasonCode()).isEqualTo("SELF_SERVICE");
+
+        String json = objectMapper.writeValueAsString(event).toLowerCase();
+        assertThat(json)
+                .doesNotContain("email")
+                .doesNotContain("username")
+                .doesNotContain("resettoken")
+                .doesNotContain("passwordhash");
+    }
+
+    @Test
+    void emitPasswordResetCompletedLinksToParentUserLifecycle() {
+        UUID orgId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID resetId = UUID.randomUUID();
+
+        emitter.emitPasswordResetCompleted(orgId, userId, resetId);
+
+        ArgumentCaptor<ProcessHopEvent> captor = ArgumentCaptor.forClass(ProcessHopEvent.class);
+        verify(mockClient).emitProcessHop(eq(orgId), captor.capture());
+
+        ProcessHopEvent event = captor.getValue();
+        assertThat(event.idempotencyKey()).isEqualTo("auth:password_reset:" + resetId + ":COMPLETED:FINAL");
+        assertThat(event.processDefCode()).isEqualTo("PASSWORD_RESET_LIFECYCLE");
+        assertThat(event.externalId()).isEqualTo(resetId.toString());
+        assertThat(event.parentProcessDefCode()).isEqualTo("USER_LIFECYCLE");
+        assertThat(event.parentExternalId()).isEqualTo(userId.toString());
+        assertThat(event.stepKey()).isEqualTo("COMPLETED");
+        assertThat(event.action()).isEqualTo("COMPLETE");
+        assertThat(event.status()).isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void emitPasswordResetExpiredOrFailedLinksToParentUserLifecycle() {
+        UUID orgId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID resetExpiredId = UUID.randomUUID();
+        UUID resetFailedId = UUID.randomUUID();
+
+        emitter.emitPasswordResetExpiredOrFailed(orgId, userId, resetExpiredId, true, "LINK_TIMEOUT");
+        emitter.emitPasswordResetExpiredOrFailed(orgId, userId, resetFailedId, false, "POLICY_REJECTED");
+
+        ArgumentCaptor<ProcessHopEvent> captor = ArgumentCaptor.forClass(ProcessHopEvent.class);
+        verify(mockClient, org.mockito.Mockito.times(2)).emitProcessHop(eq(orgId), captor.capture());
+
+        List<ProcessHopEvent> events = captor.getAllValues();
+        ProcessHopEvent expiredEvent = events.get(0);
+        assertThat(expiredEvent.idempotencyKey()).isEqualTo("auth:password_reset:" + resetExpiredId + ":EXPIRED:FINAL");
+        assertThat(expiredEvent.processDefCode()).isEqualTo("PASSWORD_RESET_LIFECYCLE");
+        assertThat(expiredEvent.parentProcessDefCode()).isEqualTo("USER_LIFECYCLE");
+        assertThat(expiredEvent.parentExternalId()).isEqualTo(userId.toString());
+        assertThat(expiredEvent.stepKey()).isEqualTo("EXPIRED");
+        assertThat(expiredEvent.payload().why().reasonCode()).isEqualTo("LINK_TIMEOUT");
+
+        ProcessHopEvent failedEvent = events.get(1);
+        assertThat(failedEvent.idempotencyKey()).isEqualTo("auth:password_reset:" + resetFailedId + ":FAILED:FINAL");
+        assertThat(failedEvent.processDefCode()).isEqualTo("PASSWORD_RESET_LIFECYCLE");
+        assertThat(failedEvent.parentProcessDefCode()).isEqualTo("USER_LIFECYCLE");
+        assertThat(failedEvent.parentExternalId()).isEqualTo(userId.toString());
+        assertThat(failedEvent.stepKey()).isEqualTo("FAILED");
+        assertThat(failedEvent.payload().why().reasonCode()).isEqualTo("POLICY_REJECTED");
+    }
+
+    @Test
     void clientPostsToInternalEndpointsWithRequiredHeaders() {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://tracker-service:8082");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();

@@ -16,6 +16,7 @@ public final class TrackerEventDtos {
 
     public static final String SOURCE_SERVICE = "auth-service";
     public static final String USER_LIFECYCLE = "USER_LIFECYCLE";
+    public static final String PASSWORD_RESET_LIFECYCLE = "PASSWORD_RESET_LIFECYCLE";
 
     private TrackerEventDtos() {}
 
@@ -36,7 +37,9 @@ public final class TrackerEventDtos {
             String ownerId,
             String handoffTo,
             OffsetDateTime occurredAt,
-            CanonicalPayload payload
+            CanonicalPayload payload,
+            String parentProcessDefCode,
+            String parentExternalId
     ) {}
 
     /**
