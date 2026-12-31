@@ -7,6 +7,10 @@ management:
     health:
       show-details: never
 
+security:
+  revocation:
+    allow-noop: false
+
 springdoc:
   api-docs:
     enabled: false

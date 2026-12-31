@@ -4,6 +4,9 @@ import com.kahua.assets.dto.CashBankDto;
 import com.kahua.assets.dto.CashBankPatchDto;
 import com.kahua.assets.entity.CashBank;
 import com.kahua.assets.service.CashBankService;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -23,23 +26,27 @@ import com.kahua.assets.entity.CashBankHistory;
 @RestController
 @RequestMapping("/api/cash-banks")
 @RequiredArgsConstructor
+@RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.VIEWER)
 public class CashBankController {
 
     private final CashBankService cashBankService;
 
     @PostMapping
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<CashBank> createCashBank(@Valid @RequestBody CashBankDto cashBankDto) {
         CashBank createdCashBank = cashBankService.createCashBank(cashBankDto);
         return ResponseEntity.created(URI.create("/api/cash-banks/" + createdCashBank.getCashBankId())).body(createdCashBank);
     }
 
     @PostMapping("/bulk")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<List<CashBank>> createCashBanks(@Valid @RequestBody List<CashBankDto> cashBankDtos) {
         List<CashBank> createdCashBanks = cashBankService.createCashBanks(cashBankDtos);
         return ResponseEntity.status(HttpStatus.CREATED).body(createdCashBanks);
     }
 
     @PatchMapping("/{cashBankId}")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<CashBank> updateCashBank(@PathVariable UUID cashBankId, @Valid @RequestBody CashBankPatchDto cashBankPatchDto) {
         CashBank updatedCashBank = cashBankService.updateCashBank(cashBankId, cashBankPatchDto);
         return ResponseEntity.ok(updatedCashBank);

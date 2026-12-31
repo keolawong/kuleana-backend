@@ -3,6 +3,11 @@ package com.kahua.tournament.controller;
 import com.kahua.tournament.dto.ScoreDtos.*;
 import com.kahua.tournament.entity.*;
 import com.kahua.tournament.repository.*;
+import com.kuleanasystems.security.context.OrgContext;
+import com.kuleanasystems.security.context.OrgContextHolder;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.PlatformRole;
+import com.kuleanasystems.security.model.SubApp;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -17,6 +22,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,6 +49,12 @@ class OperatorAndAdminControllerTest {
             List.of(new SimpleGrantedAuthority("ROLE_ADMIN"), new SimpleGrantedAuthority("ORG_" + orgId))
         );
         SecurityContextHolder.getContext().setAuthentication(auth);
+        OrgContextHolder.set(new OrgContext(
+            UUID.randomUUID(), "director", orgId, false, false,
+            Set.of(PlatformRole.ORG_ADMIN),
+            Map.of(SubApp.RINGSIDE, AccessTier.MANAGER),
+            List.of()
+        ));
         try {
             Tournament t = adminController.createTournament(orgId.toString(), Map.of("name", "Pacific Cup"), auth).getBody();
             assertThat(t).isNotNull();
@@ -93,6 +105,7 @@ class OperatorAndAdminControllerTest {
                 )))
             )).isInstanceOf(ResponseStatusException.class);
         } finally {
+            OrgContextHolder.clear();
             SecurityContextHolder.clearContext();
         }
     }
@@ -109,6 +122,12 @@ class OperatorAndAdminControllerTest {
             List.of(new SimpleGrantedAuthority("ROLE_OPERATOR"), new SimpleGrantedAuthority("ORG_" + orgId))
         );
         SecurityContextHolder.getContext().setAuthentication(adminAuth);
+        OrgContextHolder.set(new OrgContext(
+            UUID.randomUUID(), "director", orgId, false, false,
+            Set.of(PlatformRole.ORG_ADMIN),
+            Map.of(SubApp.RINGSIDE, AccessTier.MANAGER),
+            List.of()
+        ));
         try {
             Tournament t = adminController.createTournament(orgId.toString(), Map.of("name", "Aloha Open"), adminAuth).getBody();
             Ring ring = adminController.createRing(t.getId(), orgId.toString(), Map.of("name", "Ring A", "displayOrder", 1), adminAuth).getBody();
@@ -161,6 +180,12 @@ class OperatorAndAdminControllerTest {
 
             // Operator role MUST be rejected from ADMIN_ONLY emergency override
             SecurityContextHolder.getContext().setAuthentication(operatorAuth);
+            OrgContextHolder.set(new OrgContext(
+                UUID.randomUUID(), "ring_op", orgId, false, false,
+                Set.of(),
+                Map.of(SubApp.RINGSIDE, AccessTier.OPERATOR),
+                List.of()
+            ));
             assertThatThrownBy(() -> adminController.emergencyUnlockAndOverride(
                 t.getId(), run.getId(), orgId.toString(),
                 new EmergencyRuleOverrideRequest("REFEREE_DIRECTIVE", "Shorten round",
@@ -170,6 +195,12 @@ class OperatorAndAdminControllerTest {
 
             // Admin emergency override with reasonCode succeeds and logs audit entry
             SecurityContextHolder.getContext().setAuthentication(adminAuth);
+            OrgContextHolder.set(new OrgContext(
+                UUID.randomUUID(), "director", orgId, false, false,
+                Set.of(PlatformRole.ORG_ADMIN),
+                Map.of(SubApp.RINGSIDE, AccessTier.MANAGER),
+                List.of()
+            ));
             EffectiveRulesResponse overridden = adminController.emergencyUnlockAndOverride(
                 t.getId(), run.getId(), orgId.toString(),
                 new EmergencyRuleOverrideRequest("SCHEDULE_COMPRESSION", "Finals shortened to 60s",
@@ -198,6 +229,7 @@ class OperatorAndAdminControllerTest {
             Map<String, Object> ringState = (Map<String, Object>) operatorController.getRingState(t.getId(), ring.getId(), orgId.toString(), adminAuth).getBody();
             assertThat(ringState).containsKeys("tournament", "ring", "effectiveRules", "lockedRules", "competitors", "matches");
         } finally {
+            OrgContextHolder.clear();
             SecurityContextHolder.clearContext();
         }
     }

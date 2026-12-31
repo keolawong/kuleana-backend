@@ -20,7 +20,7 @@ USER kuleana:kuleana
 
 ENV SPRING_PROFILES_ACTIVE=prod
 ENV PORT=${SERVICE_PORT}
-ENV JAVA_OPTS="-XX:+UseZGC -XX:+ZGenerational -XX:MaxRAMPercentage=75.0"
+ENV JAVA_OPTS="-XX:+UseZGC -XX:MaxRAMPercentage=75.0"
 
 EXPOSE ${SERVICE_PORT}
 

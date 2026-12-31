@@ -1,6 +1,6 @@
 # Database Credentials & Service Account Setup (Neon PostgreSQL)
 
-Guide for provisioning PostgreSQL service accounts (`kule_app_rw` and `kule_app_ro`) and configuring local/cloud database credentials for Kuleana Backend across **Dev**, **Test**, and **Prod**.
+Guide for provisioning PostgreSQL service accounts (`kule_app_rw`, `kule_app_ro`, and `tracker_audit_sealer`) and configuring local/cloud database credentials across **all 5 schemas** (`auth`, `tracker`, `asset`, `registration`, `tournament`) for **Dev**, **Test**, and **Prod**.
 
 ---
 
@@ -13,6 +13,7 @@ Guide for provisioning PostgreSQL service accounts (`kule_app_rw` and `kule_app_
   - `neondb_owner` — Flyway DDL migrations and one-time role bootstrap only.
   - `kule_app_rw` — Runtime API Read-Write service account (WORM-restricted on immutable audit tables: `SELECT, INSERT` only on `auth.access_audit_log`, `tracker.audit_event*`, `tracker.audit_checkpoint`, `tracker.control_evaluation*`, `tracker.approval_decision`).
   - `kule_app_ro` — Read-Only account for reporting, BI, and support queries (`SELECT` only).
+  - `tracker_audit_sealer` — Dedicated tracker hash-chain sealer role (created `NOLOGIN` by `bootstrap-service-accounts.sql`; DBA enables `LOGIN` + password before `prod` deploy).
 
 ---
 
@@ -35,7 +36,7 @@ All environments use database `neondb` with `sslmode=require`.
 
 ## 3. Step 1 — Bootstrap Service Accounts (`kule_app_rw` & `kule_app_ro`)
 
-Run `scripts/db/bootstrap-service-accounts.sql` **once per environment** (Dev, Test, Prod) as `neondb_owner`. The script is fully idempotent and automatically configures schema `USAGE`, table/sequence grants, `ALTER DEFAULT PRIVILEGES FOR ROLE neondb_owner`, and WORM audit revokes.
+Run `scripts/db/bootstrap-service-accounts.sql` **once per environment** (Dev, Test, Prod) as `neondb_owner`. The script is fully idempotent: it creates all 5 schemas (`auth`, `tracker`, `asset`, `registration`, `tournament`), provisions `kule_app_rw`, `kule_app_ro`, and `tracker_audit_sealer` (`NOLOGIN` by default), configures schema `USAGE`, table/sequence grants, `ALTER DEFAULT PRIVILEGES FOR ROLE neondb_owner`, WORM audit revokes, and `tracker_audit_sealer` column-level grants.
 
 > **Tip:** Generate strong random passwords (32+ chars) for `RW_PW` and `RO_PW` and save them in your password manager / GCP Secret Manager before running.
 
@@ -110,8 +111,13 @@ Edit `.env` and populate the required database variables:
 | `DB_APP_PASSWORD` | `<STRONG_KULE_APP_RW_PASSWORD>` | Password set in Step 1 |
 | `DB_AUTH_APP_USER` / `DB_AUTH_APP_PASSWORD` | `kule_app_rw` / `<RW_PW>` | Auth service runtime override *(optional; falls back to `DB_APP_*`)* |
 | `DB_TRACKER_APP_USER` / `DB_TRACKER_APP_PASSWORD` | `kule_app_rw` / `<RW_PW>` | Tracker service runtime override *(optional; falls back to `DB_APP_*`)* |
+| `DB_ASSET_APP_USER` / `DB_ASSET_APP_PASSWORD` | `kule_app_rw` / `<RW_PW>` | Assets service runtime override *(optional; falls back to `DB_APP_*`)* |
+| `DB_INTAKE_APP_USER` / `DB_INTAKE_APP_PASSWORD` | `kule_app_rw` / `<RW_PW>` | Intake service runtime override *(optional; falls back to `DB_APP_*`)* |
+| `DB_RINGSIDE_APP_USER` / `DB_RINGSIDE_APP_PASSWORD` | `kule_app_rw` / `<RW_PW>` | Ringside service runtime override *(optional; falls back to `DB_APP_*`)* |
 | `DB_RO_USER` | `kule_app_ro` | Read-Only reporting/support role |
 | `DB_RO_PASSWORD` | `<STRONG_KULE_APP_RO_PASSWORD>` | Password set in Step 1 |
+| `JWT_SECRET` / `INTERNAL_TASK_API_KEY` / `INTERNAL_SERVICE_KEY` | `<32+ char CSPRNG>` | Required fail-fast in `docker-compose.yml` (internal keys min 16 chars) |
+| `AUTH_JWT_PRIVATE_KEY_PEM` / `AUTH_JWT_PUBLIC_KEY_PEM` / `AUTH_JWT_KEY_ID` | RSA PEM + kid | Required on `auth-service` outside local/test profiles |
 
 ---
 
@@ -135,13 +141,15 @@ docker run --rm -e PGPASSWORD="$RO_PW" postgres:16-alpine `
 Expected:
 - `kule_app_rw` on `access_audit_log`, `audit_event`, `audit_checkpoint`: **`INSERT`, `SELECT` only** (no `UPDATE`, `DELETE`, or `TRUNCATE`).
 - `kule_app_ro`: **`SELECT` only**.
-- Every subsequent Flyway run automatically re-applies these exact grants via `R__grant_role_permissions.sql` in `auth-service` and `tracker-service`.
+- Every subsequent Flyway run automatically re-applies these exact grants via `R__grant_role_permissions.sql` in all 5 services (`auth` V1–V7, `tracker` V1–V28, `asset`, `registration`, `tournament`).
+- **Shared-role guard:** Downstream `R__grant_role_permissions.sql` files only revoke write privileges on `auth.*` when `${db_app_user}` is **not** in `('kule_app_rw', 'kule_auth_rw')`, so sharing `kule_app_rw` across services never breaks `auth-service` writes.
+- **Pre-existing DB note:** If upgrading an older `tracker` DB where `V15`–`V20` or `V28` already ran before idempotent guards were added, run `flyway repair` once to reconcile checksums.
 
 ---
 
-## 6. Step 4 — Start Wave 1 Locally
+## 6. Step 4 — Start All Services Locally
 
-Once `.env` is populated and service accounts are bootstrapped:
+Once `.env` is populated and service accounts are bootstrapped (`deploy-local.sh` starts all 11 containers by default):
 
 ```powershell
 # Windows PowerShell

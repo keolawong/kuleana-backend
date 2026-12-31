@@ -6,6 +6,9 @@ import com.kahua.assets.entity.Operation;
 import com.kahua.assets.repository.OperationRepository;
 import com.kahua.assets.service.OperationService;
 import com.kahua.assets.security.AssetTenantUtil;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -26,12 +29,14 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/operations")
 @RequiredArgsConstructor
+@RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.VIEWER)
 public class OperationController {
 
     private final OperationService operationService;
     private final OperationRepository operationRepository;
 
     @PostMapping
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<Operation> createOperation(
             @Valid @RequestBody OperationDto operationDto,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader) {
@@ -48,6 +53,7 @@ public class OperationController {
     }
 
     @PatchMapping("/{operationId}")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<Operation> updateOperation(
             @PathVariable UUID operationId,
             @RequestBody OperationPatchDto operationPatchDto,

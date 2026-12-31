@@ -2,9 +2,10 @@
 -- Idempotent PostgreSQL service-account bootstrap script for Neon (Dev, Test, Prod).
 -- Run ONCE per environment as the database owner (neondb_owner).
 --
--- Creates two least-privilege runtime accounts:
---   1. kule_app_rw  — Runtime Read-Write API service account (WORM-enforced on immutable audit tables)
---   2. kule_app_ro  — Read-Only analytics, reporting, and support service account
+-- Creates least-privilege runtime accounts:
+--   1. kule_app_rw          — Runtime Read-Write API service account (WORM-enforced on immutable audit tables)
+--   2. kule_app_ro          — Read-Only analytics, reporting, and support service account
+--   3. tracker_audit_sealer — Dedicated tracker hash-chain sealer role (created NOLOGIN; DBA enables LOGIN + password)
 --
 -- Usage (psql):
 --   psql "postgresql://neondb_owner:<OWNER_PW>@<NEON_HOST>/neondb?sslmode=require" \
@@ -57,6 +58,14 @@ BEGIN
         EXECUTE format('ALTER ROLE kule_app_ro WITH LOGIN PASSWORD %L', v_ro_pw);
         RAISE NOTICE 'Updated password for existing role kule_app_ro';
     END IF;
+
+    -- Dedicated Tracker Audit Sealer Role (NOLOGIN by default; DBA sets password & LOGIN before prod deploy)
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tracker_audit_sealer') THEN
+        CREATE ROLE tracker_audit_sealer NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION;
+        RAISE NOTICE 'Created role tracker_audit_sealer (NOLOGIN; run ALTER ROLE tracker_audit_sealer WITH LOGIN PASSWORD ... to activate)';
+    ELSE
+        RAISE NOTICE 'Role tracker_audit_sealer already exists';
+    END IF;
 END $$;
 
 -- Clear temporary session GUCs
@@ -64,10 +73,13 @@ RESET kule.rw_password;
 RESET kule.ro_password;
 
 -- ============================================================================
--- 2. Ensure Wave 1 Schemas Exist & Restrict Public Schema Creation
+-- 2. Ensure All Service Schemas Exist & Restrict Public Schema Creation
 -- ============================================================================
 CREATE SCHEMA IF NOT EXISTS auth;
 CREATE SCHEMA IF NOT EXISTS tracker;
+CREATE SCHEMA IF NOT EXISTS asset;
+CREATE SCHEMA IF NOT EXISTS registration;
+CREATE SCHEMA IF NOT EXISTS tournament;
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
@@ -151,10 +163,34 @@ BEGIN
             EXECUTE format('REVOKE DELETE, TRUNCATE ON tracker.%I FROM kule_app_rw', v_schema);
         END IF;
     END LOOP;
+
+    -- Dedicated tracker_audit_sealer grants (exclusive sealing UPDATE + checkpoint INSERT)
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tracker_audit_sealer')
+       AND EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = 'tracker') THEN
+        GRANT USAGE ON SCHEMA tracker TO tracker_audit_sealer;
+
+        FOR v_tbl IN
+            SELECT c.relname
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'tracker'
+              AND c.relkind IN ('r', 'p')
+              AND (c.relname = 'audit_event' OR c.relname LIKE 'audit_event_%')
+        LOOP
+            EXECUTE format('REVOKE ALL ON tracker.%I FROM tracker_audit_sealer', v_tbl.relname);
+            EXECUTE format('GRANT SELECT ON tracker.%I TO tracker_audit_sealer', v_tbl.relname);
+            EXECUTE format('GRANT UPDATE (seq, prev_hash, hash, sealed_at) ON tracker.%I TO tracker_audit_sealer', v_tbl.relname);
+        END LOOP;
+
+        IF to_regclass('tracker.audit_checkpoint') IS NOT NULL THEN
+            REVOKE ALL ON tracker.audit_checkpoint FROM tracker_audit_sealer;
+            GRANT SELECT, INSERT ON tracker.audit_checkpoint TO tracker_audit_sealer;
+        END IF;
+    END IF;
 END $$;
 
 -- Verification summary
 SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole
 FROM pg_roles
-WHERE rolname IN ('kule_app_rw', 'kule_app_ro')
+WHERE rolname IN ('kule_app_rw', 'kule_app_ro', 'tracker_audit_sealer')
 ORDER BY rolname;

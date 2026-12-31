@@ -5,6 +5,9 @@ import com.kahua.assets.entity.Operation;
 import com.kahua.assets.service.AssetService;
 import com.kahua.assets.service.OperationService;
 import com.kahua.assets.security.AssetTenantUtil;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -18,6 +21,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/assets")
 @RequiredArgsConstructor
+@RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.VIEWER)
 public class AssetController {
 
     private final AssetService assetService;

@@ -4,6 +4,9 @@ import com.kahua.assets.dto.GateCaptainDto;
 import com.kahua.assets.dto.GateCaptainPatchDto;
 import com.kahua.assets.entity.GateCaptain;
 import com.kahua.assets.service.GateCaptainService;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -20,17 +23,20 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/gate-captains")
 @RequiredArgsConstructor
+@RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.VIEWER)
 public class GateCaptainController {
 
     private final GateCaptainService gateCaptainService;
 
     @PostMapping
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<GateCaptain> createGateCaptain(@Valid @RequestBody GateCaptainDto gateCaptainDto) {
         GateCaptain createdGateCaptain = gateCaptainService.createGateCaptain(gateCaptainDto);
         return ResponseEntity.created(URI.create("/api/gate-captains/" + createdGateCaptain.getGateCaptainId())).body(createdGateCaptain);
     }
 
     @PatchMapping("/{gateCaptainId}")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<GateCaptain> updateGateCaptain(@PathVariable UUID gateCaptainId, @RequestBody GateCaptainPatchDto gateCaptainPatchDto) {
         GateCaptain updatedGateCaptain = gateCaptainService.updateGateCaptain(gateCaptainId, gateCaptainPatchDto);
         return ResponseEntity.ok(updatedGateCaptain);

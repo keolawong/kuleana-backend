@@ -1,6 +1,7 @@
 server:
   port: ${PORT:8083}
   forward-headers-strategy: framework
+  shutdown: graceful
 
 spring:
   application:
@@ -46,6 +47,8 @@ management:
   endpoint:
     health:
       show-details: never
+      probes:
+        enabled: true
   metrics:
     tags:
       application: ${spring.application.name}

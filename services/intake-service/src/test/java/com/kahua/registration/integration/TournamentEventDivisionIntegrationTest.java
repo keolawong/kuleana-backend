@@ -1,9 +1,7 @@
 package com.kahua.registration.integration;
 
 import tools.jackson.databind.ObjectMapper;
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.SignatureAlgorithm;
-import io.jsonwebtoken.security.Keys;
+import com.kuleanasystems.security.jwt.JwtTokenProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,8 +13,6 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.WebApplicationContext;
 
-import java.security.Key;
-import java.util.Date;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.*;
@@ -33,6 +29,9 @@ class TournamentEventDivisionIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private JwtTokenProvider jwtTokenProvider;
 
     private MockMvc mockMvc;
     private UUID orgId;
@@ -750,15 +749,6 @@ class TournamentEventDivisionIntegrationTest {
     }
 
     private String buildJwt(String username, String roles, UUID orgId) {
-        long now = System.currentTimeMillis();
-        Key key = Keys.hmacShaKeyFor("your-256-bit-secret-your-256-bit-secret".getBytes());
-        return Jwts.builder()
-                .setSubject(username)
-                .claim("roles", roles)
-                .claim("orgIds", orgId.toString())
-                .setIssuedAt(new Date(now))
-                .setExpiration(new Date(now + 3600_000))
-                .signWith(key, SignatureAlgorithm.HS256)
-                .compact();
+        return TestJwtHelper.token(jwtTokenProvider, username, roles, orgId);
     }
 }

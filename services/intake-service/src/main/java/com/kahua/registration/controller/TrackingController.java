@@ -5,6 +5,11 @@ import com.kahua.registration.entity.TrackingCategory;
 import com.kahua.registration.entity.TrackingSource;
 import com.kahua.registration.service.IntakeTrackingService;
 import com.kahua.registration.security.IntakeTenantUtil;
+import com.kuleanasystems.security.annotation.AuthenticatedEndpoint;
+import com.kuleanasystems.security.annotation.PublicEndpoint;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -33,6 +38,7 @@ public class TrackingController {
             value = "/tracking/events",
             consumes = {MediaType.APPLICATION_JSON_VALUE, MediaType.TEXT_PLAIN_VALUE}
     )
+    @PublicEndpoint
     public ResponseEntity<TrackingEventBatchResponseDto> ingestEvents(
             @RequestBody String rawBody,
             Authentication auth,
@@ -49,7 +55,8 @@ public class TrackingController {
     }
 
     @GetMapping("/admin/forms/{formId}/activity")
-    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER')")
+    @RequiresAccess(app = SubApp.INTAKE, minTier = AccessTier.MANAGER)
+    @PreAuthorize("hasAnyRole('ORG_ADMIN', 'KULE_SUPER_ADMIN', 'ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER') or hasAnyAuthority('APP_INTAKE_ORG_ADMIN', 'APP_INTAKE_MANAGER', 'APP_INTAKE_APPROVER')")
     public ResponseEntity<TrackingActivityPageDto> getFormActivity(
             @PathVariable UUID formId,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
@@ -69,7 +76,8 @@ public class TrackingController {
     }
 
     @GetMapping("/admin/forms/{formId}/activity/funnel")
-    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER')")
+    @RequiresAccess(app = SubApp.INTAKE, minTier = AccessTier.MANAGER)
+    @PreAuthorize("hasAnyRole('ORG_ADMIN', 'KULE_SUPER_ADMIN', 'ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER') or hasAnyAuthority('APP_INTAKE_ORG_ADMIN', 'APP_INTAKE_MANAGER', 'APP_INTAKE_APPROVER')")
     public ResponseEntity<TrackingFunnelSummaryDto> getFormFunnel(
             @PathVariable UUID formId,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
@@ -81,7 +89,8 @@ public class TrackingController {
     }
 
     @GetMapping("/admin/submissions/{id}/activity")
-    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER')")
+    @RequiresAccess(app = SubApp.INTAKE, minTier = AccessTier.MANAGER)
+    @PreAuthorize("hasAnyRole('ORG_ADMIN', 'KULE_SUPER_ADMIN', 'ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER') or hasAnyAuthority('APP_INTAKE_ORG_ADMIN', 'APP_INTAKE_MANAGER', 'APP_INTAKE_APPROVER')")
     public ResponseEntity<List<TrackingEventDto>> getAdminSubmissionActivity(
             @PathVariable UUID id,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
@@ -91,6 +100,7 @@ public class TrackingController {
     }
 
     @GetMapping("/my-submissions/{id}/activity")
+    @AuthenticatedEndpoint
     public ResponseEntity<List<TrackingEventDto>> getMySubmissionActivity(
             @PathVariable UUID id,
             Authentication auth) {

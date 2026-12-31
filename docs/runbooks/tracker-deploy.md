@@ -10,17 +10,19 @@ Applies to `kuleana-tracker-service` (`:8082`) and `kuleana-tracker-ui` (`:3001`
 
 | Role | Responsibility | Key Grants |
 | :--- | :--- | :--- |
-| Migration owner (`neondb_owner`) | Runs Flyway `V1`–`V26` + `R__` | Owns all `tracker.*` tables & triggers |
+| Migration owner (`neondb_owner`) | Runs Flyway `V1`–`V28` + `R__` | Owns all `tracker.*` tables & triggers |
 | Runtime app (`tracker_app`) | Spring Data JPA / API traffic | CRUD on operational tables; `SELECT, INSERT` only on `audit_event*`, `audit_checkpoint`, `control_evaluation*`, `approval_decision`; `DELETE, TRUNCATE` revoked on evidence tables; `SELECT`-only on `auth` |
 | Audit sealer (`tracker_audit_sealer`) | Async hash-chain sealer (`AuditSealerConfig`) | `SELECT` + column-level `UPDATE (seq, prev_hash, hash, sealed_at)` on `audit_event*` where `hash IS NULL`; `INSERT` on `audit_checkpoint` |
 
-Provision `tracker_audit_sealer` in Neon before deploying `prod`:
+`scripts/db/bootstrap-service-accounts.sql` creates `tracker_audit_sealer` as `NOLOGIN` by default. Enable `LOGIN` with a strong password in Neon before deploying `prod`:
 
 ```sql
-CREATE ROLE tracker_audit_sealer WITH LOGIN PASSWORD '<CSPRNG_SECRET>';
--- Re-run Flyway repeatable migration R__grant_role_permissions.sql after creating the role
+ALTER ROLE tracker_audit_sealer WITH LOGIN PASSWORD '<CSPRNG_SECRET>';
+-- Re-run Flyway repeatable migration R__grant_role_permissions.sql after creating/enabling the role
 -- so conditional grants apply automatically.
 ```
+
+> **Shared-role guard:** `R__grant_role_permissions.sql` only revokes `auth.*` write privileges when `${db_app_user}` is **not** in `('kule_app_rw', 'kule_auth_rw')`, so shared `kule_app_rw` deployments do not break `auth-service` writes.
 
 ---
 
@@ -32,8 +34,10 @@ Never commit real secrets. Configure these in `.env` (local) or GCP Secret Manag
 - **App role:** `DB_TRACKER_APP_USER`, `DB_TRACKER_APP_PASSWORD` (note: legacy local `.env` may only have `DB_APP_USER`/`DB_APP_PASSWORD` — add per-service keys from `.env.example`)
 - **Audit sealer role:** `DB_SEALER_URL`, `DB_SEALER_USER` (`tracker_audit_sealer`), `DB_SEALER_PASSWORD`
 - **Auth & Internal Webhooks:**
+  - `auth-service` signing keys (outside local/test profiles): `AUTH_JWT_PRIVATE_KEY_PEM`, `AUTH_JWT_PUBLIC_KEY_PEM`, `AUTH_JWT_KEY_ID`
   - `AUTH_JWKS_URI` (defaults to `http://auth-service:8081/.well-known/jwks.json` in Docker Compose; RS256 public keys)
-  - **`INTERNAL_TASK_API_KEY`** (mandatory — CSPRNG 32-byte key; used by Cloud Tasks / Scheduler for `/api/internal/tasks/**`)
+  - **`INTERNAL_TASK_API_KEY`** and **`INTERNAL_SERVICE_KEY`** (mandatory fail-fast in `docker-compose.yml`; min 16 chars, recommend 32-byte CSPRNG; `/api/internal/**` accepts `X-Internal-Service-Key`, `X-Internal-Task-Key`, or `X-Internal-Api-Key`)
+  - `security.revocation.allow-noop: false` is enforced in `application-prod.yaml` (fail-closed token revocation).
 - **Flyway Role Placeholder:** `docker-compose.yml` passes `SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER` from `DB_TRACKER_APP_USER` (falling back to `DB_APP_USER`).
 - **CORS:** `CORS_ALLOWED_ORIGINS` (must include `http://localhost:8080` and `http://localhost:3001` for local Docker UI)
 
@@ -53,7 +57,7 @@ Always run `clean` before `bootJar` to avoid stale JARs in `services/tracker-ser
 Set-Location h:\git\kuleana-backend
 .\gradlew.bat :services:tracker-service:clean :services:tracker-service:bootJar -x test --no-daemon
 
-# Confirm V22–V26 and R__grant_role_permissions.sql are packaged
+# Confirm V22–V28 and R__grant_role_permissions.sql are packaged
 jar tf services\tracker-service\build\libs\tracker-service-1.1.0-SNAPSHOT.jar | Select-String "migration"
 
 # Rebuild & restart tracker backend + UI
@@ -72,8 +76,10 @@ docker compose up -d --build --no-deps tracker-service kule-tracker
 # 1. Confirm Flyway migrated tracker schema to v28
 docker logs kuleana-tracker-service --tail 80 | grep -iE "Flyway|DbMigrate|version|ensure_monthly_partitions"
 
-# 2. Backend health
-curl -sf http://localhost:8082/actuator/health
+# 2. Backend health, readiness & liveness (bound to 127.0.0.1:8082 in Docker Compose)
+curl -sf http://127.0.0.1:8082/actuator/health
+curl -sf http://127.0.0.1:8082/actuator/health/readiness
+curl -sf http://127.0.0.1:8082/actuator/health/liveness
 
 # 3. Gateway UI (HTTP 200), direct UI (HTTP 200), and Nginx internal-route block (HTTP 403)
 curl -s -o /dev/null -w "gateway /tracker/ -> %{http_code}\n" http://localhost:8080/tracker/
@@ -117,10 +123,10 @@ SET status = 'LANDED', retry_count = 0, error_message = NULL, updated_at = NOW()
 WHERE id = '<UUID>';
 ```
 
-Trigger the sweeper webhook (requires `X-Internal-Task-Key`):
+Trigger the sweeper webhook (accepts `X-Internal-Service-Key`, `X-Internal-Task-Key`, or `X-Internal-Api-Key`; 16-char minimum):
 
 ```powershell
-Invoke-RestMethod -Uri "http://localhost:8083/api/internal/tasks/sweep-landing-zone" `
+Invoke-RestMethod -Uri "http://localhost:8082/api/internal/tasks/sweep-landing-zone" `
   -Method POST -Headers @{ "X-Internal-Task-Key" = $env:INTERNAL_TASK_API_KEY }
 ```
 
@@ -132,7 +138,7 @@ The nightly ShedLock job (`tracker_nightly_audit_verify`, default `0 0 2 * * *`)
 
 **Manual Verification:**
 ```powershell
-Invoke-RestMethod -Uri "http://localhost:8083/api/v2/audit/verify?from=1" `
+Invoke-RestMethod -Uri "http://localhost:8082/api/v2/audit/verify?from=1" `
   -Headers @{ Authorization = "Bearer <AUDITOR_JWT>"; "X-Org-Id" = "<ORG_UUID>" }
 ```
 
@@ -153,4 +159,5 @@ Invoke-RestMethod -Uri "http://localhost:8083/api/v2/audit/verify?from=1" `
 | `audit_event` sealing fails with permission denied / trigger exception | Sealer connected as `tracker_app` instead of `tracker_audit_sealer` | Verify `DB_SEALER_USER=tracker_audit_sealer` and re-run `R__grant_role_permissions.sql` |
 | `kuleana-tracker-ui` restart loop: `duplicate "proxy_read_timeout"` | `nginx-tracker.conf` included `proxy_params.conf` AND redeclared `proxy_read_timeout` | Inline SSE proxy headers in `location = /api/v2/events/stream` (already fixed in `docker/nginx-tracker.conf`) |
 | `ERR_PNPM_PACKAGE_MANAGER_NO_IMPORTER` during Docker build | `pnpm-lock.yaml` lacks `importers["apps/kule-tracker"]` | Keep `--no-frozen-lockfile` in `Dockerfile.tracker` until lockfile is regenerated |
-| `docker compose` interpolation errors for `DB_*_APP_USER` / `INTERNAL_TASK_API_KEY` | Legacy `.env` missing per-service keys | Populate keys from `.env.example` (including `DB_TRACKER_APP_*`, `DB_SEALER_*`, `INTERNAL_TASK_API_KEY`) |
+| `docker compose` interpolation errors for `DB_*_APP_USER` / `INTERNAL_TASK_API_KEY` / `INTERNAL_SERVICE_KEY` | Legacy `.env` missing required fail-fast keys | Populate all keys from `.env.example` (including `DB_TRACKER_APP_*`, `DB_SEALER_*`, `JWT_SECRET`, `INTERNAL_TASK_API_KEY`, `INTERNAL_SERVICE_KEY`) |
+| Flyway checksum mismatch on `V15`–`V20` or `V28` | Pre-existing DB migrated prior to idempotent guards | Run `flyway repair` once against the `tracker` schema |

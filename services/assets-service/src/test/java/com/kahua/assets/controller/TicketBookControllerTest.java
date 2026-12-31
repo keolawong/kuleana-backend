@@ -7,6 +7,11 @@ import com.kahua.assets.dto.TicketBookPatchDto;
 import com.kahua.assets.entity.TicketBook;
 import com.kahua.assets.entity.TicketBookHistory;
 import com.kahua.assets.service.TicketBookService;
+import com.kuleanasystems.security.context.OrgContext;
+import com.kuleanasystems.security.context.OrgContextHolder;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.PlatformRole;
+import com.kuleanasystems.security.model.SubApp;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +27,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -51,6 +58,11 @@ class TicketBookControllerTest {
     void setUp() {
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken("testuser", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
+        OrgContextHolder.set(new OrgContext(
+                UUID.randomUUID(), "testuser", null, false, true,
+                Set.of(PlatformRole.KULE_SUPER_ADMIN),
+                Map.of(SubApp.ASSETS, AccessTier.ORG_ADMIN),
+                List.of()));
         mockMvc = MockMvcBuilders.standaloneSetup(ticketBookController).build();
         objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
@@ -63,6 +75,7 @@ class TicketBookControllerTest {
 
     @AfterEach
     void tearDown() {
+        OrgContextHolder.clear();
         SecurityContextHolder.clearContext();
     }
 

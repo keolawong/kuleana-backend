@@ -68,9 +68,13 @@ public class SecurityAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean(InternalServiceAuthFilter.class)
     public InternalServiceAuthFilter internalServiceAuthFilter(
-            @Value("${security.internal.service-key:}") String internalServiceKey
+            @Value("${security.internal.service-key:}") String internalServiceKey,
+            @Value("${security.internal-task-api-key:}") String legacyInternalTaskApiKey
     ) {
-        return new InternalServiceAuthFilter(internalServiceKey);
+        String effectiveKey = (internalServiceKey != null && !internalServiceKey.isBlank())
+                ? internalServiceKey
+                : legacyInternalTaskApiKey;
+        return new InternalServiceAuthFilter(effectiveKey);
     }
 
     @Bean

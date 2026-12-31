@@ -6,6 +6,9 @@ import com.kahua.assets.dto.PersonPatchDto;
 import com.kahua.assets.entity.Person;
 import com.kahua.assets.service.PersonService;
 import com.kahua.assets.security.AssetTenantUtil;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -23,6 +26,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/persons")
 @RequiredArgsConstructor
+@RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.VIEWER)
 public class PersonController {
 
     private static final UUID BALLOON_FIESTA_ORG_ID = UUID.fromString("b0000000-0000-0000-0000-000000000002");
@@ -30,6 +34,7 @@ public class PersonController {
     private final PersonService personService;
 
     @PostMapping
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<Person> createPerson(
             @Valid @RequestBody PersonDto personDto,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader) {
@@ -42,6 +47,7 @@ public class PersonController {
     }
 
     @PostMapping("/bulk")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<List<Person>> bulkCreatePersons(
             @Valid @RequestBody List<PersonBulkDto> dtos,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader) {
@@ -61,6 +67,7 @@ public class PersonController {
     }
 
     @PatchMapping("/{personId}")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<Person> updatePerson(
             @PathVariable UUID personId,
             @RequestBody PersonPatchDto personPatchDto) {

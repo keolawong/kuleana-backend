@@ -5,6 +5,11 @@ import com.kahua.tournament.entity.*;
 import com.kahua.tournament.repository.*;
 import com.kahua.tournament.service.BracketService;
 import com.kahua.tournament.service.DivisionAssignmentService;
+import com.kuleanasystems.security.context.OrgContext;
+import com.kuleanasystems.security.context.OrgContextHolder;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.PlatformRole;
+import com.kuleanasystems.security.model.SubApp;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -19,6 +24,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -49,6 +55,12 @@ class BracketSlotSwapAndPrivacyControllerTest {
             List.of(new SimpleGrantedAuthority("ROLE_ADMIN"), new SimpleGrantedAuthority("ORG_" + orgId))
         );
         SecurityContextHolder.getContext().setAuthentication(auth);
+        OrgContextHolder.set(new OrgContext(
+            UUID.randomUUID(), "admin", orgId, false, false,
+            Set.of(PlatformRole.ORG_ADMIN),
+            Map.of(SubApp.RINGSIDE, AccessTier.MANAGER),
+            List.of()
+        ));
         try {
 
         Tournament tournament = tournamentRepository.save(Tournament.builder()
@@ -134,6 +146,7 @@ class BracketSlotSwapAndPrivacyControllerTest {
             .extracting(e -> ((ResponseStatusException) e).getStatusCode())
             .isEqualTo(HttpStatus.CONFLICT);
         } finally {
+            OrgContextHolder.clear();
             SecurityContextHolder.clearContext();
         }
     }
@@ -146,6 +159,12 @@ class BracketSlotSwapAndPrivacyControllerTest {
             List.of(new SimpleGrantedAuthority("ROLE_ADMIN"), new SimpleGrantedAuthority("ORG_" + orgId))
         );
         SecurityContextHolder.getContext().setAuthentication(auth);
+        OrgContextHolder.set(new OrgContext(
+            UUID.randomUUID(), "admin", orgId, false, false,
+            Set.of(PlatformRole.ORG_ADMIN),
+            Map.of(SubApp.RINGSIDE, AccessTier.MANAGER),
+            List.of()
+        ));
         try {
 
         Tournament tournament = tournamentRepository.save(Tournament.builder()
@@ -189,6 +208,7 @@ class BracketSlotSwapAndPrivacyControllerTest {
             .extracting(e -> ((ResponseStatusException) e).getStatusCode())
             .isEqualTo(HttpStatus.BAD_REQUEST);
         } finally {
+            OrgContextHolder.clear();
             SecurityContextHolder.clearContext();
         }
     }

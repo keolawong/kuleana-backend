@@ -6,6 +6,11 @@ import com.kahua.assets.dto.CreditReportDto;
 import com.kahua.assets.dto.CreditReportPatchDto;
 import com.kahua.assets.entity.CreditReport;
 import com.kahua.assets.service.CreditReportService;
+import com.kuleanasystems.security.context.OrgContext;
+import com.kuleanasystems.security.context.OrgContextHolder;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.PlatformRole;
+import com.kuleanasystems.security.model.SubApp;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +27,8 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -50,6 +57,11 @@ class CreditReportControllerTest {
     void setUp() {
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken("testuser", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
+        OrgContextHolder.set(new OrgContext(
+                UUID.randomUUID(), "testuser", null, false, true,
+                Set.of(PlatformRole.KULE_SUPER_ADMIN),
+                Map.of(SubApp.ASSETS, AccessTier.ORG_ADMIN),
+                List.of()));
         mockMvc = MockMvcBuilders.standaloneSetup(creditReportController).build();
         objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
@@ -62,6 +74,7 @@ class CreditReportControllerTest {
 
     @AfterEach
     void tearDown() {
+        OrgContextHolder.clear();
         SecurityContextHolder.clearContext();
     }
 

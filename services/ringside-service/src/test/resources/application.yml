@@ -1,4 +1,6 @@
 spring:
+  profiles:
+    default: test
   datasource:
     url: jdbc:h2:mem:tournament_test;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;INIT=CREATE SCHEMA IF NOT EXISTS tournament
     username: sa
@@ -16,13 +18,16 @@ spring:
       hibernate:
         default_schema: tournament
 
-app:
-  jwtSecret: your-256-bit-secret-your-256-bit-secret
-  jwtExpirationMs: 86400000
-
 security:
+  jwt:
+    jwks-uri: http://localhost:8081/.well-known/jwks.json
+    jwks-cache-minutes: 15
+  revocation:
+    allow-noop: true
   cors:
     allowed-origins: http://localhost:3004,http://127.0.0.1:3004
+  internal:
+    service-key: test-internal-key
   internal-task-api-key: test-internal-key
 
 tournament:

@@ -1,11 +1,13 @@
 package com.kuleanasystems.security.authz;
 
+import com.kuleanasystems.security.InternalServiceAuthFilter;
 import com.kuleanasystems.security.annotation.AuthenticatedEndpoint;
 import com.kuleanasystems.security.annotation.PlatformScope;
 import com.kuleanasystems.security.annotation.PublicEndpoint;
 import com.kuleanasystems.security.annotation.RequiresAccess;
 import com.kuleanasystems.security.context.OrgContextHolder;
 import com.kuleanasystems.security.context.TenantContextFilter;
+import com.kuleanasystems.security.model.PlatformRole;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -13,6 +15,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
 
@@ -38,6 +42,14 @@ public class AccessAuthorizationInterceptor implements HandlerInterceptor {
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler)
             throws Exception {
         if (!(handler instanceof HandlerMethod handlerMethod)) {
+            return true;
+        }
+
+        // Verified service-to-service requests on /api/internal/** carry ROLE_SERVICE without a user OrgContext
+        String requestUri = request.getRequestURI();
+        if (requestUri != null
+                && requestUri.startsWith(InternalServiceAuthFilter.INTERNAL_PATH_PREFIX)
+                && hasServiceRole()) {
             return true;
         }
 
@@ -121,6 +133,16 @@ public class AccessAuthorizationInterceptor implements HandlerInterceptor {
         }
 
         return true;
+    }
+
+    private boolean hasServiceRole() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()) {
+            return false;
+        }
+        String serviceAuthority = PlatformRole.SERVICE.asAuthority();
+        return auth.getAuthorities().stream()
+                .anyMatch(a -> serviceAuthority.equals(a.getAuthority()));
     }
 
     private <A extends Annotation> A findAnnotation(HandlerMethod handlerMethod, Class<A> annotationType) {

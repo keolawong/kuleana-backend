@@ -4,6 +4,9 @@ import com.kahua.assets.dto.TicketBookDto;
 import com.kahua.assets.dto.TicketBookPatchDto;
 import com.kahua.assets.entity.TicketBook;
 import com.kahua.assets.service.TicketBookService;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -22,29 +25,34 @@ import com.kahua.assets.entity.TicketBookHistory;
 @RestController
 @RequestMapping("/api/ticket-books")
 @RequiredArgsConstructor
+@RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.VIEWER)
 public class TicketBookController {
 
     private final TicketBookService ticketBookService;
 
     @PostMapping
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<TicketBook> createTicketBook(@Valid @RequestBody TicketBookDto ticketBookDto) {
         TicketBook createdTicketBook = ticketBookService.createTicketBook(ticketBookDto);
         return ResponseEntity.created(URI.create("/api/ticket-books/" + createdTicketBook.getTicketBookId())).body(createdTicketBook);
     }
 
     @PostMapping("/bulk")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<List<TicketBook>> createTicketBooks(@Valid @RequestBody List<TicketBookDto> ticketBookDtos) {
         List<TicketBook> createdTicketBooks = ticketBookService.createTicketBooks(ticketBookDtos);
         return ResponseEntity.status(HttpStatus.CREATED).body(createdTicketBooks);
     }
 
     @PostMapping("/bulk-split")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<List<TicketBook>> splitTicketBooks(@RequestBody List<UUID> ticketBookIds) {
         List<TicketBook> splitBooks = ticketBookService.splitTicketBooks(ticketBookIds);
         return ResponseEntity.ok(splitBooks);
     }
 
     @PatchMapping("/{ticketBookId}")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<TicketBook> updateTicketBook(@PathVariable UUID ticketBookId, @Valid @RequestBody TicketBookPatchDto ticketBookPatchDto) {
         TicketBook updatedTicketBook = ticketBookService.updateTicketBook(ticketBookId, ticketBookPatchDto);
         return ResponseEntity.ok(updatedTicketBook);

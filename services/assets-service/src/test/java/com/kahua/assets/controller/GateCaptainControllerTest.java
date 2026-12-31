@@ -6,6 +6,11 @@ import com.kahua.assets.dto.GateCaptainDto;
 import com.kahua.assets.dto.GateCaptainPatchDto;
 import com.kahua.assets.entity.GateCaptain;
 import com.kahua.assets.service.GateCaptainService;
+import com.kuleanasystems.security.context.OrgContext;
+import com.kuleanasystems.security.context.OrgContextHolder;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.PlatformRole;
+import com.kuleanasystems.security.model.SubApp;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,6 +26,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -52,6 +59,11 @@ class GateCaptainControllerTest {
     void setUp() {
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken("testuser", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
+        OrgContextHolder.set(new OrgContext(
+                UUID.randomUUID(), "testuser", null, false, true,
+                Set.of(PlatformRole.KULE_SUPER_ADMIN),
+                Map.of(SubApp.ASSETS, AccessTier.ORG_ADMIN),
+                List.of()));
         mockMvc = MockMvcBuilders.standaloneSetup(gateCaptainController).build();
         objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
@@ -68,6 +80,7 @@ class GateCaptainControllerTest {
 
     @AfterEach
     void tearDown() {
+        OrgContextHolder.clear();
         SecurityContextHolder.clearContext();
     }
 

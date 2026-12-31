@@ -29,11 +29,12 @@ docker build -f docker/Dockerfile.service `
   -t kuleana-backend-ringside-service:latest .
 ```
 
-Ensure required environment variables are set (never commit real secrets):
+Ensure required environment variables are set (never commit real secrets; `docker-compose.yml` fails fast if omitted):
 - `DB_HOST`, `DB_NAME`, `DB_SSLMODE`, `DB_MIGRATION_USER`, `DB_MIGRATION_PASSWORD`
 - `DB_RINGSIDE_APP_USER` / `DB_RINGSIDE_APP_PASSWORD` (for `docker-compose.yml`, passed to Flyway via `SPRING_FLYWAY_PLACEHOLDERS_DB_APP_USER`) or `DB_APP_USER` / `DB_APP_PASSWORD`
-- `AUTH_JWKS_URI` (defaults to `http://auth-service:8081/.well-known/jwks.json`; RS256 JWKS verification via `shared:security-starter`)
-- **`INTERNAL_TASK_API_KEY`** (mandatory — container fails to boot with `PlaceholderResolutionException` if omitted)
+- `AUTH_JWKS_URI` (defaults to `http://auth-service:8081/.well-known/jwks.json`; RS256 JWKS verification + `@RequiresAccess` + `OrgContextHolder` via `shared:security-starter`)
+- `security.revocation.allow-noop: false` is enforced in `application-prod.yml`
+- **`JWT_SECRET`**, **`INTERNAL_TASK_API_KEY`**, and **`INTERNAL_SERVICE_KEY`** (mandatory fail-fast; internal keys min 16 chars, `/api/internal/**` accepts `X-Internal-Service-Key`, `X-Internal-Task-Key`, or `X-Internal-Api-Key`)
 
 With a complete `.env`:
 
@@ -48,9 +49,10 @@ docker compose up -d --no-deps --build ringside-service
 docker logs kuleana-ringside-service --tail 80 | Select-String "Flyway|DbMigrate|version"
 # Expected: Successfully applied ... now at version v8 (or up to date at v8)
 
-# 2. Backend readiness/liveness
-Invoke-RestMethod -Uri "http://localhost:8085/actuator/health" -TimeoutSec 5
-# Expected: {"groups":["liveness","readiness"],"status":"UP"}
+# 2. Backend readiness/liveness (bound to 127.0.0.1:8085 in Docker Compose)
+Invoke-RestMethod -Uri "http://127.0.0.1:8085/actuator/health/readiness" -TimeoutSec 5
+Invoke-RestMethod -Uri "http://127.0.0.1:8085/actuator/health/liveness" -TimeoutSec 5
+# Expected: {"status":"UP"}
 
 # 3. Frontend UI (gateway & direct) and reverse proxy
 curl -s -o /dev/null -w "gateway /ringside/ -> %{http_code}\n" http://localhost:8080/ringside/

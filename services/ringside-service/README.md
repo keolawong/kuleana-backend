@@ -118,10 +118,18 @@ Spring Boot 4 / Java 25 tournament runner, scoring ledger, and bracket progressi
 - `GET /api/public/tournaments/{tournamentId}/brackets/{divisionRunId}/standings` (alias: `GET /api/public/tournaments/{tournamentId}/divisions/{divisionRunId}/standings`)
 - `GET /api/public/tournaments/{tournamentId}/rings/{ringId}/scoreboard`
 
+## Security & Database Grants
+
+- **Auth & Access Control:** Verifies RS256 JWTs via `AUTH_JWKS_URI` with `OrgContextHolder` tenant scoping and fail-closed `@RequiresAccess` authorization (`security.revocation.allow-noop: false` in `prod`).
+- **Internal APIs:** `/api/internal/**` is protected by `InternalServiceAuthFilter` (`X-Internal-Service-Key`, `X-Internal-Task-Key`, or `X-Internal-Api-Key`; 16-char minimum length).
+- **DB Role Guard:** `R__grant_role_permissions.sql` only revokes `auth.*` writes when `${db_app_user}` is not in `('kule_app_rw', 'kule_auth_rw')`.
+
 ## Tests
 
-```powershell
-.\gradlew.bat :services:ringside-service:test --no-daemon
+```bash
+./gradlew :services:ringside-service:test --no-daemon
+# Clean bootJar (Java 25 / -XX:+UseZGC in Docker)
+./gradlew :services:ringside-service:clean :services:ringside-service:bootJar -x test --no-daemon
 ```
 
 **67/67 tests passing across 18 test files.** Key suites:

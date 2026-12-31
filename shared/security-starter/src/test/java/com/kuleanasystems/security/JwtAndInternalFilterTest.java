@@ -120,21 +120,53 @@ class JwtAndInternalFilterTest {
 
     @Test
     void internalServiceAuthFilterGrantsRoleServiceOnlyOnMatchingKey() throws Exception {
-        InternalServiceAuthFilter filter = new InternalServiceAuthFilter("super-secret-internal-key-123");
+        String validKey = "super-secret-internal-key-123";
+        InternalServiceAuthFilter filter = new InternalServiceAuthFilter(validKey);
 
-        MockHttpServletRequest validReq = new MockHttpServletRequest("POST", "/api/internal/tasks/sync");
-        validReq.addHeader(InternalServiceAuthFilter.HEADER_INTERNAL_KEY, "super-secret-internal-key-123");
-        filter.doFilter(validReq, new MockHttpServletResponse(), mock(FilterChain.class));
+        for (String header : List.of(
+                InternalServiceAuthFilter.HEADER_INTERNAL_KEY,
+                InternalServiceAuthFilter.HEADER_INTERNAL_TASK_KEY,
+                InternalServiceAuthFilter.HEADER_INTERNAL_API_KEY
+        )) {
+            SecurityContextHolder.clearContext();
+            MockHttpServletRequest validReq = new MockHttpServletRequest("POST", "/api/internal/tasks/sync");
+            validReq.addHeader(header, validKey);
+            MockHttpServletResponse validResp = new MockHttpServletResponse();
+            FilterChain chain = mock(FilterChain.class);
 
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        assertThat(auth).isNotNull();
-        assertThat(auth.getAuthorities()).extracting("authority").containsExactly("ROLE_SERVICE");
+            filter.doFilter(validReq, validResp, chain);
+
+            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+            assertThat(auth).isNotNull();
+            assertThat(auth.getAuthorities()).extracting("authority").containsExactly("ROLE_SERVICE");
+            verify(chain).doFilter(validReq, validResp);
+        }
 
         SecurityContextHolder.clearContext();
 
         MockHttpServletRequest badReq = new MockHttpServletRequest("POST", "/api/internal/tasks/sync");
         badReq.addHeader(InternalServiceAuthFilter.HEADER_INTERNAL_KEY, "wrong-key");
-        filter.doFilter(badReq, new MockHttpServletResponse(), mock(FilterChain.class));
+        MockHttpServletResponse badResp = new MockHttpServletResponse();
+        FilterChain badChain = mock(FilterChain.class);
+        filter.doFilter(badReq, badResp, badChain);
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        assertThat(badResp.getStatus()).isEqualTo(401);
+        verify(badChain, org.mockito.Mockito.never()).doFilter(any(), any());
+
+        MockHttpServletRequest missingReq = new MockHttpServletRequest("POST", "/api/internal/tasks/sync");
+        MockHttpServletResponse missingResp = new MockHttpServletResponse();
+        FilterChain missingChain = mock(FilterChain.class);
+        filter.doFilter(missingReq, missingResp, missingChain);
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        assertThat(missingResp.getStatus()).isEqualTo(401);
+        verify(missingChain, org.mockito.Mockito.never()).doFilter(any(), any());
+
+        InternalServiceAuthFilter shortKeyFilter = new InternalServiceAuthFilter("short-key");
+        MockHttpServletRequest shortReq = new MockHttpServletRequest("POST", "/api/internal/tasks/sync");
+        shortReq.addHeader(InternalServiceAuthFilter.HEADER_INTERNAL_KEY, "short-key");
+        MockHttpServletResponse shortResp = new MockHttpServletResponse();
+        shortKeyFilter.doFilter(shortReq, shortResp, mock(FilterChain.class));
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        assertThat(shortResp.getStatus()).isEqualTo(401);
     }
 }

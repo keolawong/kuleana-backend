@@ -4,9 +4,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kahua.assets.dto.*;
 import com.kahua.assets.entity.*;
 import com.kahua.assets.repository.*;
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.SignatureAlgorithm;
-import io.jsonwebtoken.security.Keys;
+import com.kuleanasystems.security.jwt.JwtTokenProvider;
+import com.kuleanasystems.security.jwt.TokenClaims;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.PlatformRole;
+import com.kuleanasystems.security.model.SubApp;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -23,7 +25,6 @@ import org.springframework.web.context.WebApplicationContext;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 
 import java.math.BigDecimal;
-import java.security.Key;
 import java.util.*;
 
 import static org.hamcrest.Matchers.*;
@@ -31,12 +32,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest
+@SpringBootTest(properties = "security.jwt.jwks-uri=")
 @Transactional
 public class UiApiEndpointsIntegrationTest {
 
     @Autowired
     private WebApplicationContext webApplicationContext;
+
+    @Autowired
+    private JwtTokenProvider jwtTokenProvider;
 
     private MockMvc mockMvc;
 
@@ -81,16 +85,16 @@ public class UiApiEndpointsIntegrationTest {
                 .build();
 
         UUID testOrgId = UUID.fromString("b0000000-0000-0000-0000-000000000002");
-        long now = System.currentTimeMillis();
-        Key key = Keys.hmacShaKeyFor("your-256-bit-secret-your-256-bit-secret".getBytes());
-        validToken = "Bearer " + Jwts.builder()
-                .setSubject("test-admin")
-                .claim("roles", "ADMIN,ASSET-READ,ASSET-WRITE,ASSET-IT,EDITOR,VIEWER,PAGE_/GATE-ASSIGNMENTS,PAGE_/PERSON-STICKERS,PAGE_/INVENTORY,PAGE_/DEPLOY,PAGE_/RECONCILE,PAGE_/ADMIN")
-                .claim("orgIds", testOrgId.toString())
-                .setIssuedAt(new Date(now))
-                .setExpiration(new Date(now + 3600000))
-                .signWith(key, SignatureAlgorithm.HS256)
-                .compact();
+        validToken = "Bearer " + jwtTokenProvider.generateToken(new TokenClaims(
+                UUID.randomUUID(),
+                "test-admin",
+                testOrgId,
+                false,
+                true,
+                Set.of(PlatformRole.KULE_SUPER_ADMIN),
+                Map.of(SubApp.ASSETS, AccessTier.ORG_ADMIN),
+                List.of()
+        ));
 
         // Ensure database has minimal seeded context for happy paths
         List<Operation> operations = operationRepository.findAll();

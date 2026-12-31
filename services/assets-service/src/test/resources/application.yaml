@@ -1,6 +1,8 @@
 spring:
   application:
     name: assets
+  profiles:
+    default: test
 
   datasource:
     url: jdbc:h2:mem:asset_test;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;INIT=CREATE SCHEMA IF NOT EXISTS asset
@@ -19,11 +21,12 @@ spring:
       hibernate:
         default_schema: asset
 
-app:
-  jwtSecret: your-256-bit-secret-your-256-bit-secret
-  jwtExpirationMs: 86400000
-
 security:
+  jwt:
+    jwks-uri: http://localhost:8081/.well-known/jwks.json
+    jwks-cache-minutes: 15
+  revocation:
+    allow-noop: true
   cors:
     allowed-origins: http://localhost:5173,http://127.0.0.1:5173
   rate-limit:

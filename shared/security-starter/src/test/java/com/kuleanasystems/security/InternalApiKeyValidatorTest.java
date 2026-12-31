@@ -25,12 +25,21 @@ class InternalApiKeyValidatorTest {
     }
 
     @Test
-    void requireConfiguredFailsWhenMissingOrBlank() {
+    void rejectsKeysShorterThanMinimumLength() {
+        assertThat(InternalApiKeyValidator.isValid("short-key", "short-key")).isFalse();
+        assertThat(InternalApiKeyValidator.isValid("123456789012345", "123456789012345")).isFalse();
+    }
+
+    @Test
+    void requireConfiguredFailsWhenMissingBlankOrTooShort() {
         assertThatThrownBy(() -> InternalApiKeyValidator.requireConfigured(null, "INTERNAL_TASK_API_KEY"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("INTERNAL_TASK_API_KEY");
         assertThatThrownBy(() -> InternalApiKeyValidator.requireConfigured("  ", "INTERNAL_TASK_API_KEY"))
                 .isInstanceOf(IllegalStateException.class);
-        InternalApiKeyValidator.requireConfigured("configured-key", "INTERNAL_TASK_API_KEY");
+        assertThatThrownBy(() -> InternalApiKeyValidator.requireConfigured("too-short", "INTERNAL_TASK_API_KEY"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(String.valueOf(InternalApiKeyValidator.MIN_KEY_LENGTH));
+        InternalApiKeyValidator.requireConfigured("configured-internal-key", "INTERNAL_TASK_API_KEY");
     }
 }

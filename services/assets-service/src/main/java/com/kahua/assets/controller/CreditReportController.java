@@ -4,6 +4,9 @@ import com.kahua.assets.dto.CreditReportDto;
 import com.kahua.assets.dto.CreditReportPatchDto;
 import com.kahua.assets.entity.CreditReport;
 import com.kahua.assets.service.CreditReportService;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -18,17 +21,20 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/credit-reports")
 @RequiredArgsConstructor
+@RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.VIEWER)
 public class CreditReportController {
 
     private final CreditReportService creditReportService;
 
     @PostMapping
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<CreditReport> createCreditReport(@Valid @RequestBody CreditReportDto creditReportDto) {
         CreditReport createdCreditReport = creditReportService.createCreditReport(creditReportDto);
         return ResponseEntity.created(URI.create("/api/credit-reports/" + createdCreditReport.getCreditReportId())).body(createdCreditReport);
     }
 
     @PatchMapping("/{creditReportId}")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<CreditReport> updateCreditReport(@PathVariable UUID creditReportId, @RequestBody CreditReportPatchDto creditReportPatchDto) {
         CreditReport updatedCreditReport = creditReportService.updateCreditReport(creditReportId, creditReportPatchDto);
         return ResponseEntity.ok(updatedCreditReport);

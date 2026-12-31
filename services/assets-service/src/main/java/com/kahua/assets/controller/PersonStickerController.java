@@ -4,6 +4,9 @@ import com.kahua.assets.dto.PersonStickerDto;
 import com.kahua.assets.dto.PersonStickerPatchDto;
 import com.kahua.assets.entity.PersonSticker;
 import com.kahua.assets.service.PersonStickerService;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -17,17 +20,20 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/person-stickers")
 @RequiredArgsConstructor
+@RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.VIEWER)
 public class PersonStickerController {
 
     private final PersonStickerService personStickerService;
 
     @PostMapping
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<PersonSticker> createPersonSticker(@Valid @RequestBody PersonStickerDto personStickerDto) {
         PersonSticker createdPersonSticker = personStickerService.createPersonSticker(personStickerDto);
         return ResponseEntity.created(URI.create("/api/person-stickers/" + createdPersonSticker.getPersonStickerId())).body(createdPersonSticker);
     }
 
     @PatchMapping("/{personStickerId}")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<PersonSticker> updatePersonSticker(@PathVariable UUID personStickerId, @RequestBody PersonStickerPatchDto personStickerPatchDto) {
         PersonSticker updatedPersonSticker = personStickerService.updatePersonSticker(personStickerId, personStickerPatchDto);
         return ResponseEntity.ok(updatedPersonSticker);

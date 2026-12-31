@@ -3,6 +3,11 @@ package com.kahua.tournament.service;
 import com.kahua.tournament.controller.ModuleAndDivisionController;
 import com.kahua.tournament.entity.*;
 import com.kahua.tournament.repository.*;
+import com.kuleanasystems.security.context.OrgContext;
+import com.kuleanasystems.security.context.OrgContextHolder;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.PlatformRole;
+import com.kuleanasystems.security.model.SubApp;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -16,6 +21,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,6 +46,12 @@ class SportAgnosticDivisionMatchingTest {
             List.of(new SimpleGrantedAuthority("ROLE_ADMIN"), new SimpleGrantedAuthority("ORG_" + orgId))
         );
         SecurityContextHolder.getContext().setAuthentication(auth);
+        OrgContextHolder.set(new OrgContext(
+            UUID.randomUUID(), "director", orgId, false, false,
+            Set.of(PlatformRole.ORG_ADMIN),
+            Map.of(SubApp.RINGSIDE, AccessTier.MANAGER),
+            List.of()
+        ));
         try {
 
         Tournament tournament = tournamentRepository.save(Tournament.builder()
@@ -111,6 +123,7 @@ class SportAgnosticDivisionMatchingTest {
         tournamentRepository.save(tournament);
         assertThat(divisionService.getCompetitorsForDivision(orgId, created.getFirst().getId())).isEmpty();
         } finally {
+            OrgContextHolder.clear();
             SecurityContextHolder.clearContext();
         }
     }

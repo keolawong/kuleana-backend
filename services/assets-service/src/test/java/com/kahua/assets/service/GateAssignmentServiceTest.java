@@ -3,6 +3,11 @@ package com.kahua.assets.service;
 import com.kahua.assets.dto.*;
 import com.kahua.assets.entity.*;
 import com.kahua.assets.repository.*;
+import com.kuleanasystems.security.context.OrgContext;
+import com.kuleanasystems.security.context.OrgContextHolder;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.PlatformRole;
+import com.kuleanasystems.security.model.SubApp;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
@@ -51,6 +56,11 @@ class GateAssignmentServiceTest {
     void setUp() {
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken("testuser", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
+        OrgContextHolder.set(new OrgContext(
+                UUID.randomUUID(), "testuser", null, false, true,
+                Set.of(PlatformRole.KULE_SUPER_ADMIN),
+                Map.of(SubApp.ASSETS, AccessTier.ORG_ADMIN),
+                List.of()));
         shiftId = UUID.randomUUID();
         mockShift = new Shift();
         mockShift.setShiftId(shiftId);
@@ -70,6 +80,7 @@ class GateAssignmentServiceTest {
 
     @AfterEach
     void tearDown() {
+        OrgContextHolder.clear();
         SecurityContextHolder.clearContext();
     }
 

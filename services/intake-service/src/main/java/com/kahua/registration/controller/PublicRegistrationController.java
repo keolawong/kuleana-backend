@@ -3,6 +3,8 @@ package com.kahua.registration.controller;
 import com.kahua.registration.dto.*;
 import com.kahua.registration.service.RegistrationFormService;
 import com.kahua.registration.service.RegistrationSubmissionService;
+import com.kuleanasystems.security.annotation.AuthenticatedEndpoint;
+import com.kuleanasystems.security.annotation.PublicEndpoint;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -18,6 +20,7 @@ import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/registration")
+@AuthenticatedEndpoint
 @RequiredArgsConstructor
 public class PublicRegistrationController {
 
@@ -25,6 +28,7 @@ public class PublicRegistrationController {
     private final RegistrationSubmissionService submissionService;
 
     @GetMapping("/forms/{slug}")
+    @PublicEndpoint
     public ResponseEntity<PublicFormResponseDto> getFormBySlug(
             @PathVariable String slug,
             @RequestParam(required = false) String r,
@@ -35,6 +39,10 @@ public class PublicRegistrationController {
                 .map(String::toUpperCase)
                 .anyMatch(a -> a.equals("ROLE_ADMIN")
                         || a.equals("ADMIN")
+                        || a.equals("ROLE_ORG_ADMIN")
+                        || a.equals("ROLE_KULE_SUPER_ADMIN")
+                        || a.equals("APP_INTAKE_ORG_ADMIN")
+                        || a.equals("APP_INTAKE_MANAGER")
                         || a.equals("ROLE_SUPERADMIN")
                         || a.equals("SUPERADMIN")
                         || a.equals("ROLE_SUPER_ADMIN")
@@ -46,6 +54,7 @@ public class PublicRegistrationController {
     }
 
     @PostMapping("/forms/{slug}/quote")
+    @PublicEndpoint
     public ResponseEntity<PricingBreakdownDto> quotePricing(
             @PathVariable String slug,
             @Valid @RequestBody PricingQuoteRequestDto request,

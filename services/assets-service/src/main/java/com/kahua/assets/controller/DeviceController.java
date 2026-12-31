@@ -5,6 +5,9 @@ import com.kahua.assets.dto.DevicePatchDto;
 import com.kahua.assets.entity.Device;
 import com.kahua.assets.service.DeviceService;
 import com.kahua.assets.security.AssetTenantUtil;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -23,11 +26,13 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/devices")
 @RequiredArgsConstructor
+@RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.VIEWER)
 public class DeviceController {
 
     private final DeviceService deviceService;
 
     @PostMapping
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<Device> createDevice(
             @Valid @RequestBody DeviceDto deviceDto,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader) {
@@ -43,6 +48,7 @@ public class DeviceController {
     }
 
     @PostMapping("/bulk")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<List<Device>> bulkCreateDevices(
             @Valid @RequestBody List<DeviceDto> dtos,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader) {
@@ -90,6 +96,7 @@ public class DeviceController {
     }
 
     @PatchMapping("/{id}")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<Device> updateDevice(@PathVariable UUID id, @RequestBody DevicePatchDto patchDto) {
         Device existing = deviceService.getDeviceById(id);
         if (existing.getOrgId() != null && !AssetTenantUtil.isMemberOf(existing.getOrgId())) {
@@ -100,6 +107,7 @@ public class DeviceController {
     }
 
     @DeleteMapping("/{id}")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<Void> deleteDevice(@PathVariable UUID id) {
         Device existing = deviceService.getDeviceById(id);
         if (existing.getOrgId() != null && !AssetTenantUtil.isMemberOf(existing.getOrgId())) {

@@ -9,9 +9,7 @@ import com.kahua.registration.entity.RegistrationFormVersion;
 import com.kahua.registration.entity.RegistrationOption;
 import com.kahua.registration.repository.*;
 import com.kahua.registration.service.EsignAgreementService;
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.SignatureAlgorithm;
-import io.jsonwebtoken.security.Keys;
+import com.kuleanasystems.security.jwt.JwtTokenProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,10 +21,8 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.WebApplicationContext;
 
-import java.security.Key;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.util.Date;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.*;
@@ -44,6 +40,9 @@ class RegistrationIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private JwtTokenProvider jwtTokenProvider;
 
     @Autowired
     private RegistrationFormRepository formRepository;
@@ -317,7 +316,7 @@ class RegistrationIntegrationTest {
                         .header("X-Org-Id", orgId.toString()))
                 .andExpect(status().isForbidden());
 
-        // Admin from another org rejected by TenantSecurityUtil
+        // Admin from another org rejected by IntakeTenantUtil / OrgContextHolder
         mockMvc.perform(get("/api/registration/admin/forms")
                         .header("Authorization", otherOrgAdminToken)
                         .header("X-Org-Id", orgId.toString()))
@@ -856,48 +855,50 @@ class RegistrationIntegrationTest {
                 .isActive(true)
                 .build());
 
-        String multiOrgAdminToken = buildJwt("multi-admin@example.com", "ADMIN", orgA + "," + orgB);
-        String superAdminToken = buildJwt("superadmin@example.com", "SUPERADMIN", "");
+        String multiOrgAdminOrgAToken = buildJwt("multi-admin@example.com", "ADMIN", orgA);
+        String multiOrgAdminOrgBToken = buildJwt("multi-admin@example.com", "ADMIN", orgB);
+        String superAdminAllToken = buildJwt("superadmin@example.com", "SUPERADMIN", (UUID) null);
+        String superAdminOrgAToken = buildJwt("superadmin@example.com", "SUPERADMIN", orgA);
 
-        // Non-superadmin multi-org user with X-Org-Id: orgA -> only orgA forms
+        // Non-superadmin user with activeOrg=orgA -> only orgA forms
         mockMvc.perform(get("/api/registration/admin/forms")
-                        .header("Authorization", multiOrgAdminToken)
+                        .header("Authorization", multiOrgAdminOrgAToken)
                         .header("X-Org-Id", orgA.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[*].id", hasItem(formA.getId().toString())))
                 .andExpect(jsonPath("$[*].id", not(hasItem(formB.getId().toString()))));
 
-        // Non-superadmin multi-org user with X-Org-Id: orgB -> only orgB forms
+        // Non-superadmin user switched to activeOrg=orgB -> only orgB forms
         mockMvc.perform(get("/api/registration/admin/forms")
-                        .header("Authorization", multiOrgAdminToken)
+                        .header("Authorization", multiOrgAdminOrgBToken)
                         .header("X-Org-Id", orgB.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[*].id", hasItem(formB.getId().toString())))
                 .andExpect(jsonPath("$[*].id", not(hasItem(formA.getId().toString()))));
 
-        // Non-superadmin multi-org user with unauthorized org -> 403
+        // Non-superadmin user with unauthorized org -> 403
         mockMvc.perform(get("/api/registration/admin/forms")
-                        .header("Authorization", multiOrgAdminToken)
+                        .header("Authorization", multiOrgAdminOrgAToken)
                         .header("X-Org-Id", unauthorizedOrg.toString()))
                 .andExpect(status().isForbidden());
 
-        // Non-superadmin multi-org user with X-Org-Id: all -> 403
+        // Non-superadmin user with X-Org-Id: all -> 403
         mockMvc.perform(get("/api/registration/admin/forms")
-                        .header("Authorization", multiOrgAdminToken)
+                        .header("Authorization", multiOrgAdminOrgAToken)
                         .header("X-Org-Id", "all"))
                 .andExpect(status().isForbidden());
 
-        // SUPERADMIN with X-Org-Id: all -> 200 with forms from all orgs
-        mockMvc.perform(get("/api/registration/admin/forms")
-                        .header("Authorization", superAdminToken)
+        // SUPERADMIN with X-Org-Id: all on @PlatformScope endpoint -> 200 with forms from all orgs
+        mockMvc.perform(get("/api/registration/admin/forms/all")
+                        .header("Authorization", superAdminAllToken)
                         .header("X-Org-Id", "all"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[*].id", hasItem(formA.getId().toString())))
                 .andExpect(jsonPath("$[*].id", hasItem(formB.getId().toString())));
 
-        // SUPERADMIN with X-Org-Id: orgA -> 200 with only orgA forms
+        // SUPERADMIN switched to activeOrg=orgA with X-Org-Id: orgA -> 200 with only orgA forms
         mockMvc.perform(get("/api/registration/admin/forms")
-                        .header("Authorization", superAdminToken)
+                        .header("Authorization", superAdminOrgAToken)
                         .header("X-Org-Id", orgA.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[*].id", hasItem(formA.getId().toString())))
@@ -905,19 +906,6 @@ class RegistrationIntegrationTest {
     }
 
     private String buildJwt(String username, String roles, UUID orgId) {
-        return buildJwt(username, roles, orgId.toString());
-    }
-
-    private String buildJwt(String username, String roles, String orgIds) {
-        long now = System.currentTimeMillis();
-        Key key = Keys.hmacShaKeyFor("your-256-bit-secret-your-256-bit-secret".getBytes());
-        return "Bearer " + Jwts.builder()
-                .setSubject(username)
-                .claim("roles", roles)
-                .claim("orgIds", orgIds)
-                .setIssuedAt(new Date(now))
-                .setExpiration(new Date(now + 3600000))
-                .signWith(key, SignatureAlgorithm.HS256)
-                .compact();
+        return TestJwtHelper.bearer(jwtTokenProvider, username, roles, orgId);
     }
 }

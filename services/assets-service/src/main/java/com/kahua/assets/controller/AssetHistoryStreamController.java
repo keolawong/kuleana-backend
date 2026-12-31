@@ -1,6 +1,9 @@
 package com.kahua.assets.controller;
 
 import com.kahua.assets.service.AssetHistoryStreamingService;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.MediaType;
@@ -17,6 +20,7 @@ import java.util.concurrent.CompletableFuture;
 
 @RestController
 @RequestMapping("/api/asset-history")
+@RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.VIEWER)
 public class AssetHistoryStreamController {
 
     private final AssetHistoryStreamingService assetHistoryStreamingService;

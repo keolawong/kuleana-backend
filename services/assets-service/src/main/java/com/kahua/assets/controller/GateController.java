@@ -4,6 +4,9 @@ import com.kahua.assets.dto.GateDto;
 import com.kahua.assets.dto.GatePatchDto;
 import com.kahua.assets.entity.Gate;
 import com.kahua.assets.service.GateService;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -20,17 +23,20 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/gates")
 @RequiredArgsConstructor
+@RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.VIEWER)
 public class GateController {
 
     private final GateService gateService;
 
     @PostMapping
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<Gate> createGate(@Valid @RequestBody GateDto gateDto) {
         Gate createdGate = gateService.createGate(gateDto);
         return ResponseEntity.created(URI.create("/api/gates/" + createdGate.getGateId())).body(createdGate);
     }
 
     @PatchMapping("/{gateId}")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<Gate> updateGate(@PathVariable UUID gateId, @RequestBody GatePatchDto gatePatchDto) {
         Gate updatedGate = gateService.updateGate(gateId, gatePatchDto);
         return ResponseEntity.ok(updatedGate);

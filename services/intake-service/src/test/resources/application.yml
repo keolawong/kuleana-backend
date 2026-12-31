@@ -1,4 +1,6 @@
 spring:
+  profiles:
+    default: test
   datasource:
     url: jdbc:h2:mem:registration_test;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;INIT=CREATE SCHEMA IF NOT EXISTS registration
     username: sa
@@ -19,11 +21,14 @@ spring:
 gcp:
   tasks-enabled: false
 
-app:
-  jwtSecret: your-256-bit-secret-your-256-bit-secret
-  jwtExpirationMs: 86400000
-
 security:
+  jwt:
+    jwks-uri:
+    jwks-cache-minutes: 15
+  revocation:
+    allow-noop: true
   cors:
     allowed-origins: http://localhost:5173,http://127.0.0.1:5173
+  internal:
+    service-key: test-internal-key
   internal-task-api-key: test-internal-key

@@ -1,8 +1,8 @@
 # Tracker Service (`tracker-service`)
 
-Process tracking, hierarchical step/hop orchestration, preventative & detective controls, and tamper-evident audit ledger service for Kuleana Systems (Java 25 / Spring Boot 4 / PostgreSQL `tracker` schema, port `8083`).
+Process tracking, hierarchical step/hop orchestration, preventative & detective controls, and tamper-evident audit ledger service for Kuleana Systems (Java 25 / Spring Boot 4 / PostgreSQL `tracker` schema, port `8082`).
 
-UI partner: standalone **`apps/kule-tracker`** (`http://localhost:3002`), with backward-compatible v1 `/api/tracking/status` shim for `assets-service` (`kule-assets`).
+UI partner: standalone **`apps/kule-tracker`** (`http://localhost:3001`, gateway `http://localhost:8080/tracker/`), with backward-compatible v1 `/api/tracking/status` shim for `assets-service` (`kule-assets`).
 
 ---
 
@@ -28,7 +28,7 @@ UI partner: standalone **`apps/kule-tracker`** (`http://localhost:3002`), with b
 
 ## Canonical RBAC & Security
 
-Every `/api/v2/**` endpoint requires a canonical permission check (`TrackerAccessService`) and strict `org_id` tenant scoping via `TenantSecurityUtil` (`X-Org-Id` validated against JWT `ORG_<id>` authorities).
+Every `/api/v2/**` endpoint requires a canonical permission check (`TrackerAccessService` + fail-closed `@RequiresAccess`) and strict `org_id` tenant scoping via `OrgContextHolder` (`X-Org-Id` validated against JWT `org_id` / `org_roles` claims; RS256 JWKS via `AUTH_JWKS_URI`, `security.revocation.allow-noop: false` in `prod`).
 
 | Role | Permissions |
 | :--- | :--- |
@@ -41,7 +41,7 @@ Every `/api/v2/**` endpoint requires a canonical permission check (`TrackerAcces
 **Segregation of Duties (SoD) Guardrails:**
 - `AUDITOR` cannot be combined with `OPERATOR`, `CONTROL_APPROVER`, or `ADMIN` (including `SUPERADMIN`).
 - `SUPERADMIN` never receives `APPROVAL_DECIDE` via bypass (four-eyes always enforced).
-- `/api/internal/tasks/**` requires `X-Internal-Task-Key` verified in constant time by `InternalTaskApiKeyFilter` (`ROLE_INTERNAL_TASK`, fresh empty `SecurityContext`).
+- `/api/internal/**` is authenticated by `InternalServiceAuthFilter` (`ROLE_SERVICE`) using constant-time verification (`InternalApiKeyValidator`, 16-char minimum length). Accepts `X-Internal-Service-Key` as well as backwards-compatible `X-Internal-Task-Key` and `X-Internal-Api-Key`.
 - Swagger/OpenAPI endpoints are `denyAll()` unless `springdoc.swagger-ui.enabled=true` (disabled in `prod`).
 - `AUDIT_READ`, `AUDIT_VERIFY`, and `AUDIT_EXPORT` actions are themselves recorded as `audit_event` rows.
 
@@ -72,7 +72,7 @@ Every `/api/v2/**` endpoint requires a canonical permission check (`TrackerAcces
   - `GET /api/v2/metrics/summary` (KPI snapshot + 24h hourly throughput)
   - `GET /api/v2/events/stream` (SSE with `Last-Event-ID` resume and 25s heartbeats)
 
-### Internal Webhooks (`/api/internal/tasks/**`, `X-Internal-Task-Key` required)
+### Internal Webhooks (`/api/internal/tasks/**`, `X-Internal-Service-Key` / `X-Internal-Task-Key` / `X-Internal-Api-Key` required)
 - `POST /api/internal/tasks/process-batch/{batchId}` (batch `SKIP LOCKED` worker)
 - `POST /api/internal/tasks/process-landing-zone/{id}` (legacy single-record worker)
 - `POST /api/internal/tasks/sweep-landing-zone` (stale record sweeper)
@@ -82,7 +82,7 @@ Every `/api/v2/**` endpoint requires a canonical permission check (`TrackerAcces
 
 ---
 
-## Flyway Migrations (`src/main/resources/db/migration/`)
+## Flyway Migrations (`V1`–`V28`, `src/main/resources/db/migration/`)
 
 | Migration | Purpose |
 | :--- | :--- |
@@ -91,7 +91,11 @@ Every `/api/v2/**` endpoint requires a canonical permission check (`TrackerAcces
 | `V24__Create_Audit_Ledger_And_Controls.sql` | Partitioned `audit_event`, `audit_checkpoint`, WORM & SoD triggers, control/approval tables |
 | `V25__Create_Dashboard_Rollups_And_Partition_Manager.sql` | `audit_outbox`, `stream_event`, KPI/hourly rollups, `tracking_landing_zone` batch cols, `ensure_monthly_partitions()` |
 | `V26__Backfill_Legacy_Flows_To_Process_Model.sql` | Idempotent CTE-based backfill from legacy `flow*` tables (zero hardcoded UUIDs) |
-| `R__grant_role_permissions.sql` | Repeatable least-privilege grants for `tracker_app`, `tracker_audit_sealer`, and read-only `auth` |
+| `V27__Allow_Global_Process_And_Control_Definitions.sql` | Allows global (null `org_id`) process and control definitions |
+| `V28__reconcile_orgs_and_drop_legacy_tables.sql` | Reconciles org references and drops legacy tables |
+| `R__grant_role_permissions.sql` | Repeatable least-privilege grants for runtime role (shared-role guard skips `auth` revokes for `kule_app_rw`/`kule_auth_rw`) and `tracker_audit_sealer` |
+
+> **Pre-existing DB note:** Legacy migrations `V15`–`V20` and `V28` include idempotent guards for fresh DBs; run `flyway repair` once on older DBs where they already executed.
 
 ---
 

@@ -11,6 +11,10 @@ import com.kahua.registration.service.RegistrationFormService;
 import com.kahua.registration.service.RegistrationRoleService;
 import com.kahua.registration.service.RegistrationSubmissionService;
 import com.kahua.registration.security.IntakeTenantUtil;
+import com.kuleanasystems.security.annotation.PlatformScope;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -25,7 +29,8 @@ import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/registration/admin")
-@PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER')")
+@RequiresAccess(app = SubApp.INTAKE, minTier = AccessTier.MANAGER)
+@PreAuthorize("hasAnyRole('ORG_ADMIN', 'KULE_SUPER_ADMIN', 'ADMIN', 'SUPERADMIN', 'SUPER_ADMIN', 'OWNER') or hasAnyAuthority('APP_INTAKE_ORG_ADMIN', 'APP_INTAKE_MANAGER', 'APP_INTAKE_APPROVER')")
 @RequiredArgsConstructor
 public class AdminRegistrationController {
 
@@ -34,6 +39,12 @@ public class AdminRegistrationController {
     private final RegistrationRoleService roleService;
     private final QuestionCategoryService questionCategoryService;
     private final PayStructureAdminService payStructureAdminService;
+
+    @GetMapping("/forms/all")
+    @PlatformScope
+    public ResponseEntity<List<RegistrationForm>> listAllFormsPlatformScope() {
+        return ResponseEntity.ok(formService.listAllForms());
+    }
 
     @GetMapping("/forms")
     public ResponseEntity<List<RegistrationForm>> listForms(
@@ -259,7 +270,7 @@ public class AdminRegistrationController {
     }
 
     @PostMapping("/question-categories")
-    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('ORG_ADMIN', 'KULE_SUPER_ADMIN', 'ADMIN', 'SUPERADMIN', 'SUPER_ADMIN') or hasAuthority('APP_INTAKE_ORG_ADMIN')")
     public ResponseEntity<QuestionCategoryDto> createQuestionCategory(
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
             @Valid @RequestBody QuestionCategoryRequestDto request,
@@ -270,7 +281,7 @@ public class AdminRegistrationController {
     }
 
     @PutMapping("/question-categories/{categoryId}")
-    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('ORG_ADMIN', 'KULE_SUPER_ADMIN', 'ADMIN', 'SUPERADMIN', 'SUPER_ADMIN') or hasAuthority('APP_INTAKE_ORG_ADMIN')")
     public ResponseEntity<QuestionCategoryDto> updateQuestionCategory(
             @PathVariable UUID categoryId,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,
@@ -281,7 +292,7 @@ public class AdminRegistrationController {
     }
 
     @DeleteMapping("/question-categories/{categoryId}")
-    @PreAuthorize("hasAnyRole('ADMIN', 'SUPERADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('ORG_ADMIN', 'KULE_SUPER_ADMIN', 'ADMIN', 'SUPERADMIN', 'SUPER_ADMIN') or hasAuthority('APP_INTAKE_ORG_ADMIN')")
     public ResponseEntity<QuestionCategoryDto> deleteOrArchiveQuestionCategory(
             @PathVariable UUID categoryId,
             @RequestHeader(value = "X-Org-Id", required = false) String orgIdHeader,

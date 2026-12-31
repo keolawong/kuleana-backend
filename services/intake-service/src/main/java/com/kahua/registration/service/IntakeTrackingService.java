@@ -91,6 +91,7 @@ public class IntakeTrackingService {
 
     private static final Set<String> ADMIN_ROLE_NAMES = Set.of(
             "ROLE_ADMIN", "ROLE_SUPERADMIN", "ROLE_SUPER_ADMIN", "ROLE_OWNER",
+            "ROLE_ORG_ADMIN", "ROLE_KULE_SUPER_ADMIN", "APP_INTAKE_ORG_ADMIN", "APP_INTAKE_MANAGER",
             "ADMIN", "SUPERADMIN", "SUPER_ADMIN", "OWNER"
     );
 

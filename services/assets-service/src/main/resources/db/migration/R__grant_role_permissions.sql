@@ -11,7 +11,9 @@ DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = 'auth') THEN
         EXECUTE format('GRANT USAGE ON SCHEMA auth TO %I', '${db_app_user}');
-        EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA auth FROM %I', '${db_app_user}');
+        IF '${db_app_user}' NOT IN ('kule_app_rw', 'kule_auth_rw') THEN
+            EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA auth FROM %I', '${db_app_user}');
+        END IF;
         EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA auth TO %I', '${db_app_user}');
     END IF;
 END $$;

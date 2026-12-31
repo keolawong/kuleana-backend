@@ -6,6 +6,11 @@ import com.kahua.assets.entity.Operation;
 import com.kahua.assets.entity.Shift;
 import com.kahua.assets.entity.TicketBook;
 import com.kahua.assets.repository.*;
+import com.kuleanasystems.security.context.OrgContext;
+import com.kuleanasystems.security.context.OrgContextHolder;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.PlatformRole;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.persistence.EntityNotFoundException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,7 +24,9 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,6 +55,11 @@ class TicketBookServiceTest {
     void setUp() {
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken("ticket-user", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERADMIN"))));
+        OrgContextHolder.set(new OrgContext(
+                UUID.randomUUID(), "ticket-user", null, false, true,
+                Set.of(PlatformRole.KULE_SUPER_ADMIN),
+                Map.of(SubApp.ASSETS, AccessTier.ORG_ADMIN),
+                List.of()));
         mockBookId = UUID.randomUUID();
         mockBook = new TicketBook();
         mockBook.setTicketBookId(mockBookId);
@@ -59,6 +71,7 @@ class TicketBookServiceTest {
 
     @AfterEach
     void tearDown() {
+        OrgContextHolder.clear();
         SecurityContextHolder.clearContext();
     }
 
@@ -434,6 +447,11 @@ class TicketBookServiceTest {
         UUID callerOrgId = UUID.randomUUID();
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken("user", null, List.of(new SimpleGrantedAuthority("ORG_" + callerOrgId))));
+        OrgContextHolder.set(new OrgContext(
+                UUID.randomUUID(), "user", callerOrgId, false, false,
+                Set.of(PlatformRole.APP_USER),
+                Map.of(SubApp.ASSETS, AccessTier.OPERATOR),
+                List.of()));
 
         Operation otherOp = new Operation();
         otherOp.setOperationId(UUID.randomUUID());

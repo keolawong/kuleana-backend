@@ -3,11 +3,13 @@ package com.kahua.assets.controller;
 import com.kahua.assets.dto.ShiftSalesDto;
 import com.kahua.assets.dto.ShiftWorkerDto;
 import com.kahua.assets.service.SalesTrackerService;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -16,18 +18,18 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/sales-tracker")
 @RequiredArgsConstructor
+@RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.VIEWER)
 public class SalesTrackerController {
 
     private final SalesTrackerService salesTrackerService;
 
     @GetMapping("/{shiftId}/snapshots")
-    @PreAuthorize("hasAnyRole('ASSET-READ', 'asset-read', 'ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'VIEWER', 'viewer', 'PAGE_/SALES-TRACKER', 'PAGE_/sales-tracker')")
     public ResponseEntity<List<ShiftSalesDto>> getSnapshots(@PathVariable UUID shiftId) {
         return ResponseEntity.ok(salesTrackerService.getShiftSales(shiftId));
     }
 
     @PostMapping("/{shiftId}/snapshots")
-    @PreAuthorize("hasAnyRole('ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'PAGE_/SALES-TRACKER', 'PAGE_/sales-tracker')")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<ShiftSalesDto> recordSnapshot(
             @PathVariable UUID shiftId,
             @Valid @RequestBody ShiftSalesDto dto) {
@@ -36,13 +38,12 @@ public class SalesTrackerController {
     }
 
     @GetMapping("/{shiftId}/roles")
-    @PreAuthorize("hasAnyRole('ASSET-READ', 'asset-read', 'ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'VIEWER', 'viewer', 'PAGE_/SALES-TRACKER', 'PAGE_/sales-tracker')")
     public ResponseEntity<List<ShiftWorkerDto>> getRoles(@PathVariable UUID shiftId) {
         return ResponseEntity.ok(salesTrackerService.getShiftWorkers(shiftId));
     }
 
     @PutMapping("/{shiftId}/roles")
-    @PreAuthorize("hasAnyRole('ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'PAGE_/SALES-TRACKER', 'PAGE_/sales-tracker')")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.OPERATOR)
     public ResponseEntity<List<ShiftWorkerDto>> updateRoles(
             @PathVariable UUID shiftId,
             @Valid @RequestBody List<ShiftWorkerDto> dtos) {
@@ -50,14 +51,14 @@ public class SalesTrackerController {
     }
 
     @DeleteMapping("/{shiftId}/reset")
-    @PreAuthorize("hasAnyRole('ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'PAGE_/SALES-TRACKER', 'PAGE_/sales-tracker')")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<Void> resetShiftSales(@PathVariable UUID shiftId) {
         salesTrackerService.resetShiftSales(shiftId);
         return ResponseEntity.noContent().build();
     }
 
     @DeleteMapping("/{shiftId}/windows")
-    @PreAuthorize("hasAnyRole('ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'PAGE_/SALES-TRACKER', 'PAGE_/sales-tracker')")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<Void> removeWindowSales(
             @PathVariable UUID shiftId,
             @RequestParam String windowName) {
@@ -66,7 +67,7 @@ public class SalesTrackerController {
     }
 
     @DeleteMapping("/{shiftId}/gates")
-    @PreAuthorize("hasAnyRole('ASSET-WRITE', 'asset-write', 'ASSET-IT', 'asset-it', 'ADMIN', 'admin', 'EDITOR', 'editor', 'PAGE_/SALES-TRACKER', 'PAGE_/sales-tracker')")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<Void> removeGateSales(
             @PathVariable UUID shiftId,
             @RequestParam String gateName) {

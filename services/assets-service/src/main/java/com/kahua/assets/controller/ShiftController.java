@@ -4,6 +4,9 @@ import com.kahua.assets.dto.ShiftDto;
 import com.kahua.assets.dto.ShiftPatchDto;
 import com.kahua.assets.entity.Shift;
 import com.kahua.assets.service.ShiftService;
+import com.kuleanasystems.security.annotation.RequiresAccess;
+import com.kuleanasystems.security.model.AccessTier;
+import com.kuleanasystems.security.model.SubApp;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -20,17 +23,20 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/shifts")
 @RequiredArgsConstructor
+@RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.VIEWER)
 public class ShiftController {
 
     private final ShiftService shiftService;
 
     @PostMapping
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<Shift> createShift(@Valid @RequestBody ShiftDto shiftDto) {
         Shift createdShift = shiftService.createShift(shiftDto);
         return ResponseEntity.created(URI.create("/api/shifts/" + createdShift.getShiftId())).body(createdShift);
     }
 
     @PatchMapping("/{shiftId}")
+    @RequiresAccess(app = SubApp.ASSETS, minTier = AccessTier.MANAGER)
     public ResponseEntity<Shift> updateShift(@PathVariable UUID shiftId, @RequestBody ShiftPatchDto shiftPatchDto) {
         Shift updatedShift = shiftService.updateShift(shiftId, shiftPatchDto);
         return ResponseEntity.ok(updatedShift);
